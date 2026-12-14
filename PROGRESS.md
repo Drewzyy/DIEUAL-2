@@ -279,3 +279,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.3: Claude sign-in and install from Settings with no terminal (claude auth login in background, free auth status check, Claude desktop app's bundled CLI detected).
 - 0.15.4: Dashboard Resource bank shows items left, percent, expiry pace per resource sorted by urgency, logged-question counts by source, and inline +done updates (POST /api/resources/:id/progress).
 - 0.15.5: Today's Session view. GET /api/session/today merges plan items, rollovers, mission tasks and Anki due into one ordered day (Anki, reading, UWorld/qpacks, review, CARS) with breaks, a spoken script per step, a timer, and Done that checks off the real plan/mission item and logs a focus session. Reflection box is not saved yet.
+- 0.15.6: Plan re-optimizer no longer prints "null" when nothing moves or drops (replaceChildren/append now skip null like h()). e2e step added.

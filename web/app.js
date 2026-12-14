@@ -21,6 +21,8 @@ function h(tag, attrs, ...kids) {
   for (const k of kids.flat(Infinity)) if (k != null && k !== false) el.append(k instanceof Node ? k : String(k));
   return el;
 }
+// replaceChildren/append print null and false as text ("nullnull"). Skip them the same way h() does.
+for (const m of ['replaceChildren', 'append']) { const orig = Element.prototype[m]; Element.prototype[m] = function (...k) { return orig.apply(this, k.filter(x => x != null && x !== false)); }; }
 const pct = (x, d = 0) => x == null ? '—' : `${(x * 100).toFixed(d)}%`;
 const fmtDate = s => s ? new Date(s.length === 10 ? s + 'T12:00:00' : s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—';
 const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); };
@@ -370,12 +372,12 @@ VIEWS.plan = async () => {
   const days = Object.keys(st.hours_by_day);
   const inputs = days.map(d => h('input', { type: 'number', min: 0, max: 16, step: 0.5, value: st.hours_by_day[d], style: { width: '60px' } }));
   const out = h('div', {});
-  const render = r => out.replaceChildren(
+  const render = r => out.replaceChildren(...[
     h('p', {}, `${r.moved} moved (${r.rescheduled} rescheduled, ${r.restored} restored), ${r.kept} kept, ${r.dropped} dropped. Days over budget: ${r.before?.days_over_budget ?? '?'} → ${r.after?.days_over_budget ?? '?'}.`),
     ...(r.warnings || []).map(w => h('p', { class: 'bad' }, w)),
     ...(r.notes || []).map(n => h('p', { class: 'muted' }, n.text)),
     r.moves?.length ? h('details', {}, h('summary', {}, `Moves (${r.moves.length})`), h('ul', {}, ...r.moves.slice(0, 200).map(m => h('li', {}, `${m.label}: ${m.from} → ${m.to}`)))) : null,
-    r.drops?.length ? h('details', {}, h('summary', {}, `Dropped (${r.drops.length})`), h('ul', {}, ...r.drops.map(d => h('li', {}, `${d.label} (${d.from}): ${d.reason}`)))) : null);
+    r.drops?.length ? h('details', {}, h('summary', {}, `Dropped (${r.drops.length})`), h('ul', {}, ...r.drops.map(d => h('li', {}, `${d.label} (${d.from}): ${d.reason}`)))) : null].filter(Boolean));
   const run = dry => async e => {
     e.target.disabled = true;
     try {

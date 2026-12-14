@@ -527,6 +527,13 @@ try {
     assert.equal(await page.locator('main:has-text("Something went wrong")').count(), 0);
   });
 
+  await step('plan re-optimizer with nothing to move prints no null', async () => {
+    await page.goto(base + '/#plan'); await page.waitForSelector('button:text-is("Preview")');
+    for (const b of ['Apply', 'Apply', 'Preview']) { await page.click(`button:text-is("${b}")`); await page.waitForSelector('text=moved ('); }
+    const txt = await page.evaluate(() => document.querySelector('main')?.innerText || document.body.innerText);
+    if (/null/.test(txt)) throw new Error('plan page shows "null": ' + txt.match(/.{0,40}null.{0,40}/)[0]);
+  });
+
   assert.deepEqual(errors, [], 'browser console errors');
   console.log(`\n${passed} e2e steps passed; screenshots in ${shots}`);
 } finally { await browser.close(); app.server.close(); }
