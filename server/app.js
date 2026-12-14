@@ -13,6 +13,7 @@ import { generateMission, getMission, setTaskDone } from './engine/missions.js';
 import { AnkiClient, syncAnki, addCard, ankiSummary, ankiProgress, ankiDecks, recordAnkiLive, ankiLive } from './engine/anki.js';
 import { indexVault, searchVault, readNote, coverage } from './engine/vault.js';
 import { askTutor, routeModel } from './engine/tutor.js';
+import { confirmProposal } from './engine/tutor-tools.js';
 import { generateQuestion, listGenerated, revealKey, suggestCard } from './engine/generator.js';
 import { createClaude, installClaude, MODELS } from './engine/claude.js';
 import { createProviders } from './engine/providers.js';
@@ -326,6 +327,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     if (req.headers['x-ascend-token'] !== token && !shellOk) return json(res, 401, { error: 'missing or invalid token' });
     const route = routes.find(r => r.method === req.method && r.re.test(url.pathname));
     if (url.pathname === '/api/tutor' && req.method === 'POST') return tutorStream(req, res);
+    { const m = /^\/api\/tutor\/action\/([0-9a-f]{16})\/confirm$/.exec(url.pathname);
+      if (m && req.method === 'POST') { try { const r = await confirmProposal({ db, vaultDir, ankiClient }, m[1]); sync?.markDirty(); return json(res, 200, r); } catch (e) { return json(res, errorStatus(e), { error: e.message }); } } }
     if (!route) return json(res, 404, { error: 'not found' });
     try {
       const raw = route.opts?.upload && /^application\/octet-stream/i.test(req.headers['content-type'] || '');
@@ -347,6 +350,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const send = (ev, d) => res.write(`event: ${ev}\ndata: ${JSON.stringify(d)}\n\n`);
     try {
       const r = await askTutor({ db, vaultDir, question: body.question, ctx: body.context || {}, history: body.history || [], runClaude: ai.run, signal: ac.signal,
+        toolEnv: body.tools === false ? null : { db, vaultDir, ankiClient }, onAction: a => send('action', a),
         onText: t => send('text', t) });
       send('done', { model: r.model, tier: r.tier, citations: r.citations, firstTokenMs: r.firstTokenMs, offline: !!r.offline, teaching: r.teaching || null, method: r.method || null });
     } catch (e) { send('error', { error: e.message }); }

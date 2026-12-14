@@ -3,6 +3,7 @@ import { searchVault, readNote } from './vault.js';
 import { conceptMastery, errorPatterns, getProfile } from './services.js';
 import { tx } from '../db.js';
 import { resourceLine } from './arsenal.js';
+import { TOOLS, TOOL_PROMPT, catalogText, parseAction, vet, runRead, propose, clip } from './tutor-tools.js';
 import { MODELS, runClaude as defaultRunClaude } from './claude.js';
 import { resolveConcept, pickMethod, recordMethodUse, METHOD_PROMPT } from './methods.js';
 
@@ -95,14 +96,16 @@ const offlineReason = e => e.code === 'not_installed'
 // Never persist question stems or passages (copyrighted qbank text); keep only metadata.
 const storedCtx = ({ question, passage, explanation, choices, ...rest }) => rest;
 
-export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, runClaude = defaultRunClaude, signal }) {
+export const MAX_TOOL_STEPS = 4;
+export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, onAction, runClaude = defaultRunClaude, signal, toolEnv = null }) {
   const plan = teachingPlan(question, history, ctx);
   // Teaching turns stay small: at most one short note, and never the 'deep' tier unless the student asked for depth.
   const routed = routeModel(question, ctx), tier = plan && routed === 'deep' && ctx.depth !== 'deep' ? 'standard' : routed, model = MODELS[tier];
   const { contextText, citations } = buildContext(db, vaultDir, question, ctx, plan && plan.stage !== 'final' ? { maxNotes: 1, noteChars: 1500 } : plan ? { maxNotes: 2, noteChars: 2000 } : {});
   // Learning-method experiment: the final teaching turn on a known concept uses one method, chosen in rotation and recorded after a real answer.
   const methodConcept = plan?.stage === 'final' ? resolveConcept(db, ctx) : null, method = methodConcept ? pickMethod(db, methodConcept) : null;
-  const system = plan ? `${SYSTEM}\n\n${teachingPrompt(plan)}${method ? `\nMETHOD for the explanation in this turn: ${METHOD_PROMPT[method]}` : ''}` : SYSTEM;
+  const baseSystem = plan ? `${SYSTEM}\n\n${teachingPrompt(plan)}${method ? `\nMETHOD for the explanation in this turn: ${METHOD_PROMPT[method]}` : ''}`  : SYSTEM;
+  const system = toolEnv ? `${baseSystem}\n\n${TOOL_PROMPT}${catalogText()}${plan ? '\nThis is a teaching turn: read tools only.' : ''}` : baseSystem;
   const conversation = ctx.conversation || 'default';
   const past = history.slice(-10).map(m => `<${m.role === 'assistant' ? 'tutor' : 'student'}>${String(m.content).slice(0, 6000)}</${m.role === 'assistant' ? 'tutor' : 'student'}>`).join('\n');
   const prompt = `${contextText}\n\n${past ? `<conversation_so_far>\n${past}\n</conversation_so_far>\n\n` : ''}<question>${question}</question>`;
@@ -116,7 +119,31 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
     onText?.(text);
     return { text, model: null, tier, citations, offline: true };
   }
-  const { text, usage = {}, firstTokenMs = null } = r, usedModel = r.model || model;
+  let { text, usage = {}, firstTokenMs = null } = r; const usedModel = r.model || model;
+  const actions = [];
+  if (toolEnv) {
+    // Tool loop: reads feed back to the model, writes become proposals the student confirms. Page text never gets stored.
+    let turnText = text, transcript = prompt, out = [];
+    for (let step = 0; ; step++) {
+      const { text: clean, call, error } = parseAction(turnText);
+      out.push(clean);
+      if (!call) { if (error) out.push(`(Tool request skipped: ${error}.)`); break; }
+      let v;
+      try { v = vet(call, { teaching: !!plan }); } catch (e) { out.push(`(Can't do that: ${e.message}.)`); onText?.(`\n\n(Can't do that: ${e.message}.)`); break; }
+      if (v.kind !== 'read') {
+        const a = { id: v.kind === 'client' ? null : propose(v.tool, v.args), tool: v.tool, args: v.args, kind: v.kind, label: TOOLS[v.tool].desc.split('. args')[0] };
+        actions.push(a); onAction?.(a); break;
+      }
+      if (step >= MAX_TOOL_STEPS - 1) { out.push('(Stopped after several lookups.)'); break; }
+      let res; try { res = clip(await runRead(toolEnv, v.tool, v.args)); } catch (e) { res = `error: ${e.message}`; }
+      transcript += `\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`;
+      onText?.('\n\n');
+      const r2 = await runClaude({ model: MODELS.fast, system, prompt: transcript, onText, signal });
+      turnText = r2.text;
+      usage = { input_tokens: (usage.input_tokens || 0) + (r2.usage?.input_tokens || 0), output_tokens: (usage.output_tokens || 0) + (r2.usage?.output_tokens || 0) };
+    }
+    text = out.filter(Boolean).join('\n\n');
+  }
   // no_store: the extension's page analysis must not persist question text.
   if (!ctx.no_store) tx(db, () => {
     const ins = db.prepare('INSERT INTO tutor_message(conversation,role,content,model,context,citations,input_tokens,output_tokens,latency_first_ms) VALUES (?,?,?,?,?,?,?,?,?)');
@@ -124,7 +151,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
     ins.run(conversation, 'assistant', text, usedModel, null, JSON.stringify(citations), usage.input_tokens ?? null, usage.output_tokens ?? null, firstTokenMs);
     if (method && text.trim()) recordMethodUse(db, methodConcept, method, conversation);
   });
-  return { text, model: usedModel, tier, citations, usage, firstTokenMs, teaching: plan ? { stage: plan.stage, hints_given: plan.hintsGiven } : null, method: method && text.trim() ? method : null };
+  return { text, model: usedModel, tier, citations, usage, firstTokenMs, teaching: plan ? { stage: plan.stage, hints_given: plan.hintsGiven } : null, method: method && text.trim() ? method : null, actions };
 }
 
 /** Non-streaming JSON call used by the question generator/verifier and card suggestion. */

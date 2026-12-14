@@ -81,16 +81,21 @@ let current = 'dashboard';
 let goSeq = 0;
 async function go(route) {
   document.body.classList.remove('focus-mode');
+  // Re-rendering the same view (e.g. after ticking a checkbox) keeps the scroll position instead of jumping to the top.
+  const same = (VIEWS[route] ? route : 'dashboard') === current && $('#main').childElementCount > 0;
+  const keep = same ? [window.scrollY, $('#main').scrollTop, document.scrollingElement?.scrollTop || 0] : null;
   current = VIEWS[route] ? route : 'dashboard';
   if (location.hash.slice(1) !== current) history.replaceState(null, '', '#' + current);
   renderNav();
   const main = $('#main');
-  main.replaceChildren(h('p', { class: 'skel' }, 'Loading…'));
+  if (!keep) main.replaceChildren(h('p', { class: 'skel' }, 'Loading…'));
   const tok = ++goSeq;
   try { const v = await VIEWS[current](); if (tok !== goSeq) return; main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
   main.focus({ preventScroll: true });
+  if (keep) { main.scrollTop = keep[1]; if (document.scrollingElement) document.scrollingElement.scrollTop = keep[2]; window.scrollTo(0, keep[0]); }
   renderCountdown();
 }
+const refreshCurrentView = () => go(current);
 let openMissed = 0;
 const PRIMARY = ['dashboard', 'session', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
 function renderNav() {
@@ -480,8 +485,9 @@ async function sendTutor(q, ctx) {
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const ev = buf.slice(0, i); buf = buf.slice(i + 2);
         const type = /^event: (\w+)/m.exec(ev)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(ev)?.[1] || 'null');
-        if (type === 'text') { if (first == null) first = performance.now() - t0; text += data; out.textContent = text; msgs.scrollTop = msgs.scrollHeight; }
+        if (type === 'text') { if (first == null) first = performance.now() - t0; text += data; out.textContent = text.replace(/```action[\s\S]*$/, '').trimEnd(); msgs.scrollTop = msgs.scrollHeight; }
         if (type === 'error') throw new Error(data.error);
+        if (type === 'action') msgs.append(actionCard(data));
         if (type === 'done') meta.replaceChildren(`${data.offline ? 'offline' : data.model}${first ? ` · first text ${Math.round(first)} ms` : ''}`,
           data.teaching ? h('span', { class: 'tag', title: 'Socratic teaching: you attempt first, at most 2 hints, then the answer with the reason and one retrieval question' }, { ask: 'Socratic: your turn to try', hint1: 'Socratic: hint 1 of 2', hint2: 'Socratic: hint 2 of 2', final: 'Answer, reason, retrieval question' }[data.teaching.stage]) : null,
           data.method ? h('span', { class: 'tag', 'data-method': data.method, title: 'The tutor explained this one with a method chosen in rotation and remembered it. Analytics → What works for you compares them after enough of your own data.' }, `Method: ${({ analogy: 'analogy', worked_example: 'worked example', diagram: 'diagram description', mnemonic: 'mnemonic' })[data.method]}`) : null,
@@ -491,6 +497,20 @@ async function sendTutor(q, ctx) {
     }
     tutorState.history.push({ role: 'user', content: q }, { role: 'assistant', content: text });
   } catch (e) { meta.textContent = ''; out.replaceChildren(h('span', { class: 'bad' }, e.message)); }
+}
+function actionCard(a) {
+  if (a.kind === 'client') { if (a.tool === 'navigate') { try { go(a.args.view); } catch {} } return h('div', { class: 'meta' }, `Opened ${a.args.view}.`); }
+  const status = h('span', { class: 'meta' }, '');
+  const card = h('div', { class: 'card action-card', style: { padding: '10px', margin: '6px 0' } },
+    h('div', {}, h('b', {}, 'Proposed change: '), a.label),
+    h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', margin: '6px 0' } }, JSON.stringify(a.args, null, 2)),
+    h('button', { class: 'primary', onclick: async e => { e.target.disabled = true;
+      try { const r = await fetch(`/api/tutor/action/${a.id}/confirm`, { method: 'POST', headers: { 'x-ascend-token': TOKEN } });
+        const j = await r.json(); if (!r.ok) throw new Error(j.error); status.textContent = ' Applied.'; toast('Applied'); refreshCurrentView?.();
+        tutorState.history.push({ role: 'user', content: `[Applied ${a.tool}]` });
+      } catch (er) { status.textContent = ' ' + er.message; e.target.disabled = false; } } }, 'Apply'),
+    h('button', { class: 'ghost', onclick: e => { card.remove(); } }, 'Dismiss'), status);
+  return card;
 }
 async function showNote(p) { try { const n = await api('/vault/note?path=' + encodeURIComponent(p)); modal(p, h('div', { class: 'note-body' }, n.content)); } catch (e) { fail(e); } }
 $('#tutorFab').onclick = () => openTutor();

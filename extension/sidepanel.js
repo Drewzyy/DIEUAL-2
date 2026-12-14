@@ -282,7 +282,7 @@ async function logQuestion() {
   } catch (e) { toast(e.message, 'bad'); }
 }
 // Streams one tutor reply. onText gets the text so far. Throws on server/stream errors.
-async function streamTutor(question, ctx, onText) {
+async function streamTutor(question, ctx, onText, onAction) {
   const r = await fetch(base() + '/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': cfg.key }, body: JSON.stringify({ question, context: ctx }) });
   if (!r.ok) throw new Error((await r.json()).error);
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', citations = null;
@@ -292,12 +292,31 @@ async function streamTutor(question, ctx, onText) {
     while ((i = buf.indexOf('\n\n')) >= 0) {
       const ev = buf.slice(0, i); buf = buf.slice(i + 2);
       const type = /^event: (\w+)/m.exec(ev)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(ev)?.[1] || 'null');
-      if (type === 'text') { text += data; onText?.(text); }
+      if (type === 'text') { text += data; onText?.(text.replace(/```action[\s\S]*$/, '').trimEnd()); }
+      if (type === 'action') onAction?.(data);
       if (type === 'error') throw new Error(data.error);
       if (type === 'done' && data.citations?.length) citations = data.citations;
     }
   }
   return { text, citations };
+}
+// A change the tutor proposed. Nothing happens until you press Apply; the server runs it once.
+function actionCard(a) {
+  const card = document.createElement('div'); card.className = 'meta';
+  if (!a.id) { card.textContent = `Tutor suggests opening ${a.args?.view || 'a page'} in the app.`; return card; }
+  const label = document.createElement('div'); label.textContent = a.label || a.tool;
+  const ok = document.createElement('button'); ok.textContent = 'Apply';
+  const no = document.createElement('button'); no.textContent = 'Dismiss';
+  ok.onclick = async () => {
+    ok.disabled = no.disabled = true;
+    try {
+      const r = await fetch(base() + `/api/tutor/action/${a.id}/confirm`, { method: 'POST', headers: { 'x-ascend-token': cfg.key } });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error);
+      label.textContent = 'Done: ' + (a.label || a.tool); ok.remove(); no.remove(); toast('Applied', 'good');
+    } catch (e) { ok.disabled = no.disabled = false; toast(e.message, 'bad'); }
+  };
+  no.onclick = () => card.remove();
+  card.append(label, ok, no); return card;
 }
 async function askTutor(question) {
   const q = (question ?? $('ask').value).trim(); if (!q) return;
@@ -307,7 +326,7 @@ async function askTutor(question) {
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   $('asktutor').disabled = true;
   try {
-    const r = await streamTutor(q, ctx, t => { out.textContent = t; out.scrollTop = out.scrollHeight; });
+    const r = await streamTutor(q, ctx, t => { out.textContent = t; out.scrollTop = out.scrollHeight; }, a => out.after(actionCard(a)));
     if (r.citations) out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: 'From your vault: ' + r.citations.map(c => c.title).join(', ') }));
     if (question == null) $('ask').value = '';
   } catch (e) { out.textContent = e.message; } finally { $('asktutor').disabled = false; }
