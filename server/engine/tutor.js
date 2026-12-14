@@ -135,7 +135,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
         actions.push(a); onAction?.(a); break;
       }
       if (step >= MAX_TOOL_STEPS - 1) { out.push('(Stopped after several lookups.)'); break; }
-      let res; try { res = clip(await runRead(toolEnv, v.tool, v.args)); } catch (e) { res = `error: ${e.message}`; }
+      let res; try { res = clip(await runRead(toolEnv, v.tool, v.args), TOOLS[v.tool].clip); } catch (e) { res = `error: ${e.message}`; }
       transcript += `\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`;
       onText?.('\n\n');
       const r2 = await runClaude({ model: MODELS.fast, system, prompt: transcript, onText, signal });

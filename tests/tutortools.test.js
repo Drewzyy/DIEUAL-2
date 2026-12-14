@@ -64,3 +64,50 @@ test('excluded tool in a reply is refused, not run', async () => {
   const r = await ask(db, fake([act('delete', { what: 'all' })]));
   assert.match(r.text, /Can't do that/); assert.equal(r.actions.length, 0);
 });
+
+import { reorderAnki, ankiChapter, TOOLS } from '../server/engine/tutor-tools.js';
+const seedPlan = db => {
+  const d = S.today(), add = (n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const items = [[0, 'Anki: Biology Ch2 — 30 new cards'], [0, 'Anki: Chemistry Ch1 — 20 new cards'], [1, 'Anki: Biology Ch3 — 30 new cards'], [1, 'Anki: Physics Ch1 — 10 new cards'], [2, 'Anki: Biology Ch1 — 25 new cards'], [2, 'UWorld 20 Qs']];
+  for (const n of [0, 1, 2]) db.prepare("INSERT INTO plan_day(date,dow,type) VALUES (?,?,'Study')").run(add(n), 'Mon');
+  items.forEach(([n, l], i) => db.prepare("INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,'anki','x')").run('u' + i, add(n), i, l));
+  db.prepare("UPDATE plan_item SET done_at='x' WHERE label LIKE '%Biology Ch2%'").run();
+  return add;
+};
+
+test('ankiChapter parses labels', () => {
+  assert.deepEqual(ankiChapter('Anki: Biology Ch3 — 30 new'), { subject: 'Biology', chapter: 3 });
+  assert.equal(ankiChapter('UWorld 20 Qs'), null);
+});
+
+test('anki_chapters read shows done vs not done', async () => {
+  const db = fresh(); seedPlan(db);
+  const r = await TOOLS.anki_chapters.run({ db });
+  assert.deepEqual(r.done, ['Biology Ch2']);
+  assert.equal(r.not_done.length, 4);
+});
+
+test('reorderAnki puts Ch1s first, leaves done and non-Anki items alone', () => {
+  const db = fresh(); const add = seedPlan(db);
+  const r = reorderAnki(db, { order: 'chapter' });
+  assert.equal(r.total, 4);
+  const rows = db.prepare("SELECT date,label FROM plan_item WHERE label LIKE 'Anki%' AND done_at IS NULL ORDER BY date, idx").all();
+  assert.deepEqual(rows.map(x => ankiChapter(x.label).chapter), [1, 1, 1, 3]);
+  assert.equal(db.prepare("SELECT date FROM plan_item WHERE label LIKE '%Biology Ch2%'").get().date, add(0));
+  assert.equal(db.prepare("SELECT date FROM plan_item WHERE label LIKE 'UWorld%'").get().date, add(2));
+  assert.ok(db.prepare("SELECT orig_date FROM plan_item WHERE label LIKE '%Biology Ch3%'").get().orig_date);
+});
+
+test('move/add/edit plan tools go through confirm', async () => {
+  const db = fresh(); const add = seedPlan(db);
+  const id = db.prepare("SELECT id FROM plan_item WHERE label LIKE 'UWorld%'").get().id;
+  const v = vet({ tool: 'move_plan_items', args: { moves: [{ id, date: add(5) }] } });
+  assert.equal(v.kind, 'write');
+  await TOOLS.move_plan_items.run({ db }, v.args);
+  assert.equal(db.prepare('SELECT date FROM plan_item WHERE id=?').get(id).date, add(5));
+  assert.ok(db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(add(5)));
+  assert.throws(() => vet({ tool: 'move_plan_items', args: { moves: [{ id, date: 'tomorrow' }] } }), /YYYY-MM-DD/);
+  const a = TOOLS.add_plan_item.run({ db }, vet({ tool: 'add_plan_item', args: { date: add(1), label: 'Extra CARS' } }).args);
+  TOOLS.edit_plan_item.run({ db }, vet({ tool: 'edit_plan_item', args: { id: a.id, status: 'dropped' } }).args);
+  assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(a.id).status, 'dropped');
+});

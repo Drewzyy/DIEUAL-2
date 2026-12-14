@@ -2,17 +2,69 @@
 // Out of bounds on purpose: Anki scheduling, overwriting or deleting vault notes, any delete,
 // vault path, sync/Discord/calendar settings, AI login, updates and restarts.
 import crypto from 'node:crypto';
+import { tx } from '../db.js';
 import * as S from './services.js';
 import { getMission, generateMission, setTaskDone } from './missions.js';
 import { syncAnki, addCard, ankiSummary } from './anki.js';
 import { searchVault, readNote, writeNewNote } from './vault.js';
-import { planToday, setItemDone } from './plan.js';
+import { planToday, setItemDone, itemUid } from './plan.js';
 import { buildSession } from './session.js';
 import { reoptimizePlan } from './planReopt.js';
 import { saveStratNote } from './arsenal.js';
 
 const bad = m => Object.assign(new Error(m), { status: 400 });
 const str = (v, name, max = 4000) => { if (typeof v !== 'string' || !v.trim()) throw bad(`${name} required`); return v.slice(0, max); };
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const date = (v, name) => { if (typeof v !== 'string' || !DATE_RE.test(v) || isNaN(Date.parse(v + 'T00:00:00Z'))) throw bad(`${name} must be YYYY-MM-DD`); return v; };
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const NOW = () => "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+function ensureDay(db, d) {
+  if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(d))
+    db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,'Study',NULL,NULL)").run(d, DOW[new Date(d + 'T00:00:00Z').getUTCDay()]);
+}
+const nextIdx = (db, d) => (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(d)?.m ?? -1) + 1;
+function moveItem(db, id, to) {
+  const it = db.prepare('SELECT id,date FROM plan_item WHERE id=?').get(id);
+  if (!it) throw bad(`no plan item ${id}`);
+  if (it.date === to) return false;
+  ensureDay(db, to);
+  db.prepare(`UPDATE plan_item SET date=?, idx=?, status=CASE WHEN status='dropped' THEN status ELSE 'rescheduled' END, orig_date=coalesce(orig_date, date), status_note=?, updated_at=${NOW()} WHERE id=?`)
+    .run(to, nextIdx(db, to), `moved by tutor from ${it.date}`, id);
+  return true;
+}
+/** Parse "Anki: Biology Ch3 ..." -> {subject, chapter}. */
+export function ankiChapter(label) {
+  const m = /^\s*Anki\s*:\s*(.*?)\s*\bCh(?:apter)?\.?\s*(\d+)/i.exec(String(label || ''));
+  return m ? { subject: m[1].trim(), chapter: Number(m[2]) } : null;
+}
+function planRange(db, { from, to, q, undone_only } = {}) {
+  const w = [], p = [];
+  if (from) { w.push('date>=?'); p.push(from); }
+  if (to) { w.push('date<=?'); p.push(to); }
+  if (q) { w.push('label LIKE ?'); p.push(`%${q}%`); }
+  if (undone_only) w.push('done_at IS NULL');
+  return db.prepare(`SELECT id,date,label,cat,done_at IS NOT NULL done,status FROM plan_item ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ORDER BY date, idx LIMIT 400`).all(...p)
+    .map(r => ({ id: r.id, date: r.date, label: r.label, done: !!r.done, ...(r.status !== 'active' ? { status: r.status } : {}) }));
+}
+/** Put undone Anki chapter items in chapter order (all Ch1s, then Ch2s...). Reuses the same day slots unless per_day is given. */
+export function reorderAnki(db, { order = 'chapter', start_date, per_day } = {}) {
+  return tx(db, () => {
+    const all = db.prepare("SELECT id,date,idx,label FROM plan_item WHERE done_at IS NULL AND status!='dropped' AND label LIKE 'Anki%' ORDER BY date, idx").all()
+      .map(r => ({ ...r, ch: ankiChapter(r.label) })).filter(r => r.ch);
+    if (!all.length) return { moved: 0, note: 'no unfinished Anki chapter items found' };
+    const sorted = all.slice().sort((a, b) => order === 'subject'
+      ? a.ch.subject.localeCompare(b.ch.subject) || a.ch.chapter - b.ch.chapter
+      : a.ch.chapter - b.ch.chapter || a.ch.subject.localeCompare(b.ch.subject));
+    const today = S.today();
+    let slots;
+    if (per_day) { const st = start_date || today; slots = sorted.map((_, i) => addDays(st, Math.floor(i / per_day))); }
+    else { slots = all.map(r => r.date < today ? today : r.date).sort(); if (start_date) { const sh = Math.round((Date.parse(start_date) - Date.parse(slots[0])) / 864e5); slots = slots.map(d => addDays(d, sh)); } }
+    let moved = 0; const byDay = {};
+    sorted.forEach((r, i) => { if (moveItem(db, r.id, slots[i])) moved++; (byDay[slots[i]] ||= []).push(r.label.replace(/\s+[—-].*$/, '')); });
+    return { moved, total: all.length, schedule: byDay };
+  });
+}
 const int = (v, name) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw bad(`${name} must be an id`); return n; };
 
 export const TOOLS = {
@@ -28,7 +80,26 @@ export const TOOLS = {
   anki_summary: { kind: 'read', desc: 'Anki counts from the last sync.', run: e => ankiSummary(e.db) },
   vault_search: { kind: 'read', desc: 'Search vault notes. args: {q}', run: (e, a) => searchVault(e.db, str(a.q, 'q', 200), 8) },
   vault_read: { kind: 'read', desc: 'Read one vault note. args: {path}', run: (e, a) => readNote(e.vaultDir, str(a.path, 'path', 400)) },
+  plan_range: { kind: 'read', clip: 12000, desc: 'Plan items across dates with ids, done flag, status. args: {from?, to? (YYYY-MM-DD), q? (label text), undone_only?}',
+    run: (e, a) => planRange(e.db, { from: a.from && date(a.from, 'from'), to: a.to && date(a.to, 'to'), q: a.q ? String(a.q).slice(0, 100) : null, undone_only: !!a.undone_only }) },
+  anki_chapters: { kind: 'read', clip: 12000, desc: 'Every Anki chapter item in the plan: subject, chapter, date, done or not.',
+    run: e => { const r = planRange(e.db, { q: 'Anki' }).map(i => ({ ...i, ...ankiChapter(i.label) })).filter(i => i.chapter != null);
+      return { done: r.filter(i => i.done).map(i => `${i.subject} Ch${i.chapter}`), not_done: r.filter(i => !i.done).map(i => ({ id: i.id, date: i.date, subject: i.subject, chapter: i.chapter })) }; } },
   // ---- writes (need confirm) ----
+  move_plan_items: { kind: 'write', desc: 'Move plan items to other dates (keeps done state, remembers original date). args: {moves:[{id, date}]}',
+    check: a => { if (!Array.isArray(a.moves) || !a.moves.length) throw bad('moves required'); return { moves: a.moves.slice(0, 300).map(m => ({ id: int(m.id, 'id'), date: date(m.date, 'date') })) }; },
+    run: (e, a) => tx(e.db, () => ({ moved: a.moves.filter(m => moveItem(e.db, m.id, m.date)).length })) },
+  reorder_anki_chapters: { kind: 'write', desc: "Redistribute unfinished Anki chapter items: order 'chapter' = all Ch1s, then Ch2s...; 'subject' = one subject at a time. Done chapters stay put. args: {order?, start_date?, per_day?}",
+    check: a => ({ order: a.order === 'subject' ? 'subject' : 'chapter', ...(a.start_date ? { start_date: date(a.start_date, 'start_date') } : {}), ...(a.per_day ? { per_day: Math.min(20, int(a.per_day, 'per_day')) } : {}) }),
+    run: (e, a) => reorderAnki(e.db, a) },
+  add_plan_item: { kind: 'write', desc: 'Add a plan item on a date. args: {date, label, cat?}',
+    check: a => ({ date: date(a.date, 'date'), label: str(a.label, 'label', 300), cat: a.cat ? String(a.cat).slice(0, 40) : 'other' }),
+    run: (e, a) => tx(e.db, () => { ensureDay(e.db, a.date); const idx = nextIdx(e.db, a.date);
+      const r = e.db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(a.date, idx, a.label + '|' + crypto.randomBytes(4).toString('hex')), a.date, idx, a.label, a.cat);
+      return { id: Number(r.lastInsertRowid) }; }) },
+  edit_plan_item: { kind: 'write', desc: "Rename a plan item or set status 'dropped' (skip, not deleted) / 'active'. args: {id, label?, status?}",
+    check: a => { const o = { id: int(a.id, 'id') }; if (a.label) o.label = str(a.label, 'label', 300); if (['dropped', 'active'].includes(a.status)) o.status = a.status; if (Object.keys(o).length < 2) throw bad('nothing to change'); return o; },
+    run: (e, a) => { const r = e.db.prepare(`UPDATE plan_item SET label=coalesce(?,label), status=coalesce(?,status), updated_at=${NOW()} WHERE id=?`).run(a.label ?? null, a.status ?? null, a.id); if (!r.changes) throw bad(`no plan item ${a.id}`); return { ok: true }; } },
   update_profile: { kind: 'write', desc: 'Change exam_date, target_score or daily_hours. args: {exam_date?, target_score?, daily_hours?}',
     check: a => { const o = {}; for (const k of ['exam_date', 'target_score', 'daily_hours']) if (a[k] != null) o[k] = a[k]; if (!Object.keys(o).length) throw bad('nothing to change'); return o; },
     run: (e, a) => S.updateProfile(e.db, a) },
@@ -63,7 +134,7 @@ export const TOOL_PROMPT = `TOOLS. You can read and change the student's app dat
 \`\`\`action
 {"tool":"name","args":{...}}
 \`\`\`
-Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. You cannot change Anki scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
+Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item); for plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
 ${''}Available tools:\n`;
 
 const ACTION_RE = /```action\s*\n?([\s\S]*?)```\s*$/;
