@@ -68,6 +68,14 @@ try {
     await page.click('[data-testid=session-done]');
     await page.waitForSelector('text=Step 2 of');
     await page.screenshot({ path: `${shots}/01b-session.png` });
+    // jump out through a step link and come back to the same step
+    let k = 1; while (!(await page.$('[data-testid=session-links] a')) && k < sess.steps.length - 1) { await page.click('button:text-is("Skip →")'); k++; }
+    const link = await page.$('[data-testid=session-links] a');
+    if (!link) throw new Error('no session step offers a link to another tab');
+    const label = await page.locator('main h2').first().innerText();
+    await link.click(); await page.waitForFunction(() => location.hash !== '#session');
+    await page.goto(base + '/#session'); await page.waitForSelector('[data-testid=session-step]');
+    if (await page.locator('main h2').first().innerText() !== label) throw new Error('returning to session lost the current step');
   });
 
   await step('settings: profile, rest days, resource', async () => {
@@ -106,7 +114,7 @@ try {
   });
 
   await step('mission has data-driven tasks with reasons and can be checked off', async () => {
-    await nav(page, 'Daily Checklist');
+    await nav(page, "Today's Session");
     await page.click('text=Regenerate');
     await page.waitForSelector('text=Mission rebuilt');
     await page.waitForSelector('.task .why');
@@ -126,7 +134,7 @@ try {
     assert.match(rep, /4 days, 7 plan items/); assert.match(rep, /2 coach images/);
     assert.doesNotMatch(rep, /Filled in/); // exam date + target were already set by the user
     assert.match(await page.locator('#countdown').innerText(), /Apr 24/);
-    await nav(page, 'Daily Checklist');
+    await nav(page, "Today's Session");
     await page.waitForSelector('.coach-dock .coach-name:has-text("Turtle")');
     await page.waitForSelector('.coach-img');
     await page.screenshot({ path: `${shots}/08-checklist.png`, fullPage: true });

@@ -72,7 +72,7 @@ function modal(title, ...body) {
 
 // ---------- routing ----------
 const ROUTES = [
-  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['missions', 'Daily Checklist', '☑'], ['schedule', 'Daily Schedule', '▦'], ['tutor', 'AI Tutor', '✦'], ['questions', 'Log Questions', '?'], ['practice', 'Practice Exams', '◴'],
+  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['schedule', 'Daily Schedule', '▦'], ['tutor', 'AI Tutor', '✦'], ['questions', 'Log Questions', '?'], ['practice', 'Practice Exams', '◴'],
   ['missed', 'Question Review', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
   ['strategies', 'Strats', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Analytics', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
@@ -89,7 +89,7 @@ async function go(route) {
   renderCountdown();
 }
 let openMissed = 0;
-const PRIMARY = ['dashboard', 'session', 'missions', 'questions', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
+const PRIMARY = ['dashboard', 'session', 'questions', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
 function renderNav() {
   const link = ([id, label, icon]) => h('a', { href: '#' + id, class: id === current ? 'active' : '', 'data-tour': 'nav-' + id, 'aria-current': id === current ? 'page' : null },
     h('span', { 'aria-hidden': 'true', style: { width: '16px', textAlign: 'center' } }, icon), label, id === 'missed' && openMissed ? h('span', { class: 'badge' }, openMissed) : null);
@@ -414,20 +414,23 @@ VIEWS.strategies = async () => {
 };
 
 // ---------- Missions ----------
-VIEWS.missions = async () => {
+// The daily checklist lives inside Today's session. #missions links still land there.
+async function checklistBlock() {
   const m = await api('/mission');
   const done = m.tasks.filter(t => t.done).length;
   const list = h('div', {}, m.tasks.length ? m.tasks.map(t => h('div', { class: 'task' + (t.done ? ' done' : '') },
-    h('input', { type: 'checkbox', checked: !!t.done, 'aria-label': `Mark ${t.title} done`, onchange: async e => { try { await api(`/mission/task/${t.id}`, { method: 'PUT', body: { done: e.target.checked } }); go('missions'); } catch (er) { fail(er); } } }),
+    h('input', { type: 'checkbox', checked: !!t.done, 'aria-label': `Mark ${t.title} done`, onchange: async e => { try { await api(`/mission/task/${t.id}`, { method: 'PUT', body: { done: e.target.checked } }); go(current); } catch (er) { fail(er); } } }),
     h('div', {}, h('div', { class: 'ttl' }, t.title), h('div', { class: 'why' }, h('b', {}, 'Why: '), t.reason), h('div', { class: 'why' }, h('b', {}, 'Done when: '), t.success_criteria),
       h('div', { class: 'row', style: { marginTop: '6px' } }, h('span', { class: 'tag' }, t.resource), t.question_count ? h('span', { class: 'tag' }, `${t.question_count} items`) : null,
         t.concept_id ? h('button', { class: 'ghost', onclick: () => openTutor(`Teach me ${t.title.split(': ')[1] || t.title}.`, { screen: 'mission', detail: t.title, concept_id: t.concept_id }) }, 'Teach me') : null)),
     h('div', { class: 'muted', style: { whiteSpace: 'nowrap' } }, `${t.minutes} min`))) : h('div', { class: 'empty' }, m.summary));
   const plan = await api('/plan/today');
-  return page('Daily Checklist', 'mission', plan ? 'Your plan for today, plus adaptive tasks from your performance data.' : m.summary,
+  return [h('h2', { style: { marginTop: '24px' } }, 'Daily checklist', info('mission')),
+    h('p', { class: 'sub' }, plan ? 'Your plan for today, plus adaptive tasks from your performance data.' : m.summary),
     h('div', { class: 'grid' }, h('div', { class: 'c9', style: { gridColumn: 'span 9' } }, planSection(plan)), h('div', { style: { gridColumn: 'span 3' } }, coachCard(plan))),
-    h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `Adaptive tasks${m.tasks.length ? ` · ${done}/${m.tasks.length}` : ''}`), h('button', { onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go('missions'); } }, 'Regenerate')), list));
-};
+    h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `Adaptive tasks${m.tasks.length ? ` · ${done}/${m.tasks.length}` : ''}`), h('button', { onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list)];
+}
+VIEWS.missions = () => VIEWS.session();
 
 // ---------- Tutor ----------
 const tutorState = { history: [], conversation: 'c' + Date.now() };
@@ -1581,16 +1584,26 @@ function applyTheme() {
 // ---------- guided session ----------
 const SESS = { i: 0, timer: null, left: 0, mute: false, started: null };
 const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
+// Where each session stage sends you. Coming back to #session resumes the same step and remaining time.
+const STAGE_LINKS = {
+  anki: [['anki', 'Anki']],
+  read: [['curriculum', 'Curriculum'], ['videos', 'Videos'], ['tutor', 'AI Tutor']],
+  uworld: [['questions', 'Log questions'], ['drill', 'Drill']],
+  review: [['missed', 'Missed review'], ['questions', 'Log questions']],
+  reflect: [['reports', 'Reports']],
+  start: [['plan', 'Plan Re-optimizer']],
+};
 VIEWS.session = async () => {
   const s = await api('/session/today');
   clearInterval(SESS.timer); SESS.timer = null;
-  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Import a plan in Plan Re-optimizer.');
+  const checklist = await checklistBlock();
+  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Import a plan in Plan Re-optimizer.', ...checklist);
   if (SESS.date !== s.date) { SESS.date = s.date; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
   SESS.i = Math.min(SESS.i, s.steps.length - 1);
   const wrap = h('div', {});
   const render = () => {
     clearInterval(SESS.timer); SESS.timer = null;
-    const st = s.steps[SESS.i]; SESS.left = st.minutes * 60;
+    const st = s.steps[SESS.i]; if (SESS.key !== st.key) { SESS.key = st.key; SESS.left = st.minutes * 60; }
     const clock = h('div', { class: 'big', 'data-testid': 'session-clock' }, fmtClock(SESS.left));
     const startBtn = h('button', { onclick: () => {
       if (SESS.timer) { clearInterval(SESS.timer); SESS.timer = null; startBtn.textContent = 'Resume'; return; }
@@ -1616,6 +1629,8 @@ VIEWS.session = async () => {
         h('h2', {}, st.done ? '✓ ' : '', st.title),
         h('p', {}, st.script), st.reason ? h('p', { class: 'muted' }, st.reason) : null,
         clock,
+        (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]).length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted' }, 'Open:'),
+          ...STAGE_LINKS[st.stage].filter(([v]) => VIEWS[v]).map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
         h('div', { class: 'row' }, startBtn,
           h('button', { onclick: () => speak(st.script) }, '🔊 Read aloud'),
           h('button', { onclick: () => { SESS.mute = !SESS.mute; if (SESS.mute) try { speechSynthesis.cancel(); } catch {} ; toast(SESS.mute ? 'Voice off' : 'Voice on'); } }, SESS.mute ? 'Unmute' : 'Mute'),
@@ -1627,5 +1642,5 @@ VIEWS.session = async () => {
       h('ol', {}, s.steps.map((x, k) => h('li', { class: k === SESS.i ? 'active' : '', style: { opacity: x.done ? .5 : 1 } }, `${x.title} · ${x.minutes} min`))));
   };
   render();
-  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Sit down, press Start, follow the voice.`, wrap);
+  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Sit down, press Start, follow the voice.`, wrap, ...checklist);
 };
