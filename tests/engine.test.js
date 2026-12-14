@@ -271,3 +271,15 @@ test('question review: 3-day window, archive old misses, mindset and guess saved
   assert.equal(r.mindset, 'rushed the graph'); assert.equal(r.guessed, 1);
   assert.ok(old.missed_id);
 });
+
+test('extension attempt carries mindset and guessed; a guessed correct answer enters review', async () => {
+  const { openDb } = await import('../server/db.js');
+  const { recordAttempt, listMissed } = await import('../server/engine/services.js');
+  const db = openDb(':memory:');
+  const a = recordAttempt(db, { source: 'uworld', correct: false, confidence: 3, mindset: ' rushed ', guessed: false });
+  const b = recordAttempt(db, { source: 'uworld', correct: true, confidence: 3, guessed: true });
+  const ms = listMissed(db, {});
+  const ma = ms.find(m => m.id === a.missed_id), mb = ms.find(m => m.id === b.missed_id);
+  assert.equal(ma.mindset, 'rushed'); assert.equal(ma.guessed, 0);
+  assert.ok(mb); assert.equal(mb.guessed, 1);
+});

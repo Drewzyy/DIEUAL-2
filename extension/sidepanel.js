@@ -272,10 +272,10 @@ async function logQuestion() {
   try {
     const r = await api('/attempts', { method: 'POST', body: { source: page.source, external_id: $('qid').value.trim() || undefined, concept_id: c?.id,
       correct: pick.result === '1', confidence: +pick.conf, seconds: +$('secs').value || undefined,
-      my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined,
+      my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, mindset: $('mindset').value.trim() || undefined, guessed: $('guessed').value === '' ? undefined : $('guessed').value === '1',
       topic_label: page.snap?.topic || undefined } });
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
-    for (const id of ['qid', 'secs', 'reason', 'gap', 'aamc', 'move528']) { $(id).value = ''; $(id).classList.remove('auto'); }
+    for (const id of ['qid', 'secs', 'reason', 'gap', 'aamc', 'move528', 'mindset', 'guessed']) { $(id).value = ''; $(id).classList.remove('auto'); }
     setLetter('mine', ''); setLetter('keyans', '');
     userTouched = { ...userTouched, mine: true, keyans: true, qid: true, result: true, secs: true, concept: true }; // don't re-fill the same question
     for (const id of ['qid', 'secs', 'concept']) $(id).classList.remove('auto');

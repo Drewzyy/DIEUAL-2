@@ -106,8 +106,10 @@ export function recordAttempt(db, b) {
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
     // incorrect OR correct-but-guessed enters review (principle: guessed correct answers need review)
     let missedId = null;
-    if (!correct || (conf != null && conf <= 1)) {
-      missedId = Number(db.prepare('INSERT INTO missed_review(attempt_id) VALUES (?)').run(aid).lastInsertRowid);
+    const guessed = b.guessed === true || b.guessed === 1 ? 1 : b.guessed === false || b.guessed === 0 ? 0 : null;
+    const mindset = typeof b.mindset === 'string' && b.mindset.trim() ? b.mindset.trim().slice(0, 300) : null;
+    if (!correct || (conf != null && conf <= 1) || guessed === 1) {
+      missedId = Number(db.prepare('INSERT INTO missed_review(attempt_id,mindset,guessed) VALUES (?,?,?)').run(aid, mindset, guessed).lastInsertRowid);
       for (const c of b.error_categories || []) {
         need(ERROR_CATEGORIES.includes(c), `unknown error category ${c}`);
         db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(missedId, c);
