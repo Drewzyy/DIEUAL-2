@@ -60,6 +60,16 @@ try {
     assert.equal(await page.locator('.tour-pop').count(), 0);
   });
 
+  await step("today's session shows ordered steps", async () => {
+    await page.click('[data-testid=start-session]');
+    await page.waitForSelector('[data-testid=session-step]');
+    const sess = await papi('GET', '/session/today');
+    if (sess.steps[0].source !== 'start' || sess.steps.at(-1).source !== 'reflect') throw new Error('session order wrong');
+    await page.click('[data-testid=session-done]');
+    await page.waitForSelector('text=Step 2 of');
+    await page.screenshot({ path: `${shots}/01b-session.png` });
+  });
+
   await step('settings: profile, rest days, resource', async () => {
     await nav(page, 'Settings');
     await page.fill('#s-name', 'Andrew'); await page.fill('#s-exam_date', '2027-04-24');

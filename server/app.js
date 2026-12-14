@@ -26,6 +26,7 @@ import * as sea from 'node:sea';
 import { getMeta, setMeta } from './db.js';
 import { seedVault, guessConcepts } from './engine/vault.js';
 import { reoptimizePlan, getPlanSettings, setPlanSettings } from './engine/planReopt.js';
+import { buildSession } from './engine/session.js';
 import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, COACH_DIR } from './engine/plan.js';
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
@@ -116,6 +117,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   });
   on('GET', '/api/resources', () => S.listResources(db));
   on('POST', '/api/resources', ({ body }) => ({ id: S.saveResource(db, body) }));
+  on('POST', '/api/resources/:id/progress', ({ params, body }) => ({ completed_items: S.bumpResource(db, params.id, body.n) }));
   on('DELETE', '/api/resources/:id', ({ params }) => ({ deleted: db.prepare('DELETE FROM resource WHERE id=?').run(+params.id).changes }));
   on('GET', '/api/curriculum', () => {
     const topics = db.prepare('SELECT * FROM topic ORDER BY section, foundational_concept, id').all();
@@ -242,6 +244,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   }, { limit: Math.ceil(MAX_IMPORT_BYTES * 1.4), upload: true });
   on('POST', '/api/plan/progress', ({ body }) => importProgress(db, body.progress));
   on('GET', '/api/plan/today', () => planToday(db, vaultDir));
+  on('GET', '/api/session/today', () => buildSession(db, vaultDir));
   on('GET', '/api/plan/schedule', () => planSchedule(db));
   on('GET', '/api/plan/settings', () => getPlanSettings(db));
   on('PUT', '/api/plan/settings', ({ body }) => setPlanSettings(db, body));

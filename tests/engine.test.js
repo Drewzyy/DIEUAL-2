@@ -51,6 +51,20 @@ test('resource pacing computes questions/day from real dates', () => {
   assert.throws(() => S.saveResource(db, { provider: 'x', name: 'y', total_items: 5, completed_items: 9 }), /exceed/);
 });
 
+test('resource shows logged questions by provider and bumps completed', () => {
+  const db = fresh();
+  const id = S.saveResource(db, { provider: 'UWorld', name: 'QBank', total_items: 10, completed_items: 8, start_date: '2026-11-01' });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'a', correct: true, attempted_at: '2026-11-02T10:00:00Z' });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'a', correct: false, attempted_at: '2026-11-03T10:00:00Z' });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'b', correct: true, attempted_at: '2026-10-01T10:00:00Z' });
+  S.recordAttempt(db, { source: 'aamc', external_id: 'c', correct: true });
+  const [r] = S.listResources(db);
+  assert.deepEqual(r.logged, { source: 'uworld', questions: 1, attempts: 2, correct: 1 });
+  assert.equal(S.sourceForProvider('Jack Westin'), 'jackwestin'); assert.equal(S.sourceForProvider('Random'), null);
+  assert.equal(S.bumpResource(db, id, 5), 10); assert.equal(S.bumpResource(db, id, -3), 7);
+  assert.throws(() => S.bumpResource(db, id, 0), /non-zero/);
+});
+
 test('missed question lifecycle: open → reviewed → resolved only by later confident correct', () => {
   const db = fresh();
   const miss = S.recordAttempt(db, { source: 'uworld', external_id: 'q1', concept_id: 'enzyme-inhibition', correct: false, confidence: 3, attempted_at: '2026-11-20T10:00:00Z', error_categories: ['conceptual_misunderstanding'] });
@@ -217,4 +231,27 @@ test('card suggestion: plain card from the page without AI; AI card when allowed
   assert.equal((await suggestCard(q, { allowAI: true, runClaude })).source, 'ai');
   assert.equal((await suggestCard(q, { allowAI: false, runClaude })).source, 'page'); // page toggle off → never sent to AI
   assert.equal(await suggestCard({}), null);
+});
+
+test('guided session orders plan + mission into one day with breaks and no duplicate Anki', async () => {
+  const { loadPlan } = await import('../server/engine/plan.js');
+  const { buildSession } = await import('../server/engine/session.js');
+  const db = fresh();
+  S.updateProfile(db, { daily_hours: 6 });
+  loadPlan(db, { days: [
+    { date: '2026-12-13', dow: 'Sun', type: 'PHASE 1', phase: 'phase1', note: null, items: [{ label: 'Qpack old', cat: 'uworld' }] },
+    { date: '2026-12-14', dow: 'Mon', type: 'PHASE 1', phase: 'phase1', note: null, items: [
+      { label: 'CARS 3 passages', cat: 'cars' }, { label: 'Qpack 2 timed', cat: 'uworld' }, { label: 'Anki due reviews', cat: 'anki' }, { label: 'Gym', cat: 'life' }] }] });
+  db.prepare("INSERT INTO app_meta(key,value) VALUES ('anki_due', ?)").run(JSON.stringify({ count: 40, at: '2026-12-14T08:00:00Z' }));
+  const s = buildSession(db, os.tmpdir(), new Date('2026-12-14T15:00:00Z'));
+  const stages = s.steps.map(x => x.stage);
+  assert.equal(stages[0], 'start');
+  assert.equal(stages.at(-1), 'reflect');
+  assert.equal(stages.filter(x => x === 'anki').length, 1, 'plan Anki item replaces the generic Anki step');
+  assert.ok(stages.indexOf('anki') < stages.indexOf('uworld') && stages.indexOf('uworld') < stages.indexOf('cars'));
+  assert.ok(s.steps.some(x => x.title === 'Qpack old' && x.rollover), 'unfinished earlier practice rolls over');
+  assert.ok(!s.steps.some(x => x.title === 'Gym'));
+  assert.ok(s.steps.every(x => x.script && x.minutes > 0));
+  assert.equal(s.anki_due, 40);
+  assert.equal(s.done, 0);
 });

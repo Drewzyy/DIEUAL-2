@@ -39,7 +39,7 @@ const INFO = {
   streak: ['Streak and XP', 'A day counts if you logged questions, Anki reviews, or a completed focus session. XP rewards confident correct answers, diagnosed and resolved misses, completed tasks, and full-lengths. Daily caps stop farming trivial actions.'],
   strategies: ['Strategies', 'Timing grids and targeted advice imported from your Command Center file, and your own notes per section. Notes are stored in the app, sync between devices, and are written to your Obsidian vault.'],
   arsenal: ['Your arsenal', 'The resources, decks and links from your Command Center file. Progress is derived, never typed: planned tasks checked off (matched to each resource by name and dates) and questions you logged here. Pace is what is left divided by days until access ends. Links are only checked for obvious placeholders; the app never opens them, so none is ever shown as confirmed working.'],
-  resources: ['Resource tracker', 'Track each paid resource. The app computes how many items per day you need to finish before access expires and warns you inside 14 days.'],
+  resources: ['Resource bank', 'Each resource you own, most urgent first: items left, percent done, days until access ends and the daily pace needed. "Done" is the count you enter (type a number and press Update; negative undoes). "Logged here" counts questions you recorded in this app under that source since the start date, shown separately so you can see the gap.'],
   missed: ['Missed questions', 'Every miss, and every correct answer you marked as a guess, lands here. Diagnose it: what was tested, why you missed it, the corrected understanding, and error types. It is only marked resolved after you later answer the same concept correctly with confidence on a different day. Reading the explanation is not enough.'],
   blind: ['Blind review', 'Before checking the answer, re-answer the question untimed. If you get it right on blind review, the issue was likely timing or test conditions; if not, it is a knowledge or reasoning gap.'],
   patterns: ['Error patterns', 'Counts of your error categories in the last 60 days, and concepts you have missed more than once. This is what the planner uses to pick remediation.'],
@@ -70,7 +70,7 @@ function modal(title, ...body) {
 
 // ---------- routing ----------
 const ROUTES = [
-  ['dashboard', 'Dashboard', '◎'], ['missions', 'Daily Checklist', '☑'], ['schedule', 'Daily Schedule', '▦'], ['tutor', 'AI Tutor', '✦'], ['questions', 'Log Questions', '?'], ['practice', 'Practice Exams', '◴'],
+  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['missions', 'Daily Checklist', '☑'], ['schedule', 'Daily Schedule', '▦'], ['tutor', 'AI Tutor', '✦'], ['questions', 'Log Questions', '?'], ['practice', 'Practice Exams', '◴'],
   ['missed', 'Question Review', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
   ['strategies', 'Strats', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Analytics', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
@@ -87,7 +87,7 @@ async function go(route) {
   renderCountdown();
 }
 let openMissed = 0;
-const PRIMARY = ['dashboard', 'missions', 'questions', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
+const PRIMARY = ['dashboard', 'session', 'missions', 'questions', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
 function renderNav() {
   const link = ([id, label, icon]) => h('a', { href: '#' + id, class: id === current ? 'active' : '', 'data-tour': 'nav-' + id, 'aria-current': id === current ? 'page' : null },
     h('span', { 'aria-hidden': 'true', style: { width: '16px', textAlign: 'center' } }, icon), label, id === 'missed' && openMissed ? h('span', { class: 'badge' }, openMissed) : null);
@@ -156,6 +156,7 @@ VIEWS.dashboard = async () => {
   const nextPlan = plan?.today.find(i => !i.done_at);
   const mot = await api('/motivation').catch(() => null);
   return page(greeting(), 'dashboard', null,
+    h('div', { class: 'card', style: { marginBottom: '16px' } }, h('button', { class: 'primary', 'data-testid': 'start-session', onclick: () => go('session') }, "▷ Start today's session"), ' One ordered list for the day, read aloud, with timers.'),
     mot ? motivationCard(mot) : null,
     plan ? h('div', { class: 'grid', style: { marginBottom: '16px' } },
       h('div', { class: 'card', style: { gridColumn: 'span 9' } },
@@ -200,16 +201,42 @@ VIEWS.dashboard = async () => {
       dash.weak_topics.length ? h('div', { class: 'card c6' }, h('h2', {}, 'Weakest topics', info('weaktopics')), h('table', {}, h('tr', {}, h('th', {}, 'Topic (your label)'), h('th', {}, 'Missed'), h('th', {}, 'Correct')),
         dash.weak_topics.map(w => h('tr', {}, h('td', {}, w.label), h('td', {}, `${w.missed}/${w.n}`), h('td', { class: w.accuracy < 0.5 ? 'bad' : w.accuracy < 0.7 ? 'warn' : '' }, pct(w.accuracy)))))) : null,
       arsenalCard(dash.arsenal),
-      h('div', { class: 'card c12' }, h('h2', {}, 'Resources', info('resources')), dash.resources.length ? h('table', {}, dash.resources.map(r => h('tr', {},
-        h('td', {}, h('div', {}, `${r.provider} · ${r.name}`), h('div', { class: 'bar', style: { marginTop: '6px' } }, h('i', { style: { width: pct(r.completion ?? 0) } }))),
-        h('td', { class: r.expired ? 'bad' : r.expiring_soon ? 'warn' : 'muted', style: { whiteSpace: 'nowrap' } }, r.expires_on ? (r.expired ? 'Expired' : `${r.days_left}d left`) : 'No expiry'),
-        h('td', { class: 'muted', style: { whiteSpace: 'nowrap' } }, r.per_day_needed ? `${r.per_day_needed}/day` : '')))) : h('div', { class: 'empty' }, 'Add resources in Settings.')),
+      resourceCard(dash.resources),
       h('div', { class: 'card c4' }, h('h2', {}, 'Study activity'), h('div', { class: 'stat' }, Math.round(dash.study_minutes / 60 * 10) / 10, h('small', {}, 'focus hours')),
         h('div', { class: 'muted' }, `${s.xp} XP · ${dash.concepts_tested}/${dash.concepts_total} concepts practiced`)),
       h('div', { class: 'card c4' }, h('h2', {}, 'Open misses', info('missed')), h('div', { class: 'stat' }, dash.open_missed), h('a', { href: '#missed' }, 'Review now')),
       h('div', { class: 'card c4' }, h('h2', {}, 'Top error types', h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: 400, fontFamily: 'Inter' } }, 'last 60 days'), info('patterns')), dash.patterns.byCategory.length ? bars(dash.patterns.byCategory.slice(0, 4).map(x => ({ label: x.category.replace(/_/g, ' '), value: x.n, frac: x.n / dash.patterns.byCategory[0].n }))) : h('div', { class: 'empty' }, 'No classified errors yet.')),
     ));
 };
+// ---------- Resource bank: what's left in each ----------
+function resourceCard(list) {
+  if (!list.length) return h('div', { class: 'card c12' }, h('h2', {}, 'Resource bank', info('resources')), h('div', { class: 'empty' }, 'No resources yet. Add them in Settings with their total and how many you have done.'));
+  const rank = r => r.expired ? 1e6 : r.remaining === 0 ? 2e6 : r.days_left ?? 5e5;
+  const rows = [...list].sort((a, b) => rank(a) - rank(b) || b.remaining - a.remaining);
+  const counted = list.filter(r => r.total_items);
+  const total = counted.reduce((a, r) => a + r.total_items, 0), done = counted.reduce((a, r) => a + Math.min(r.completed_items, r.total_items), 0);
+  const bump = async (r, n) => { if (!n) return; try { await api(`/resources/${r.id}/progress`, { method: 'POST', body: { n } }); go('dashboard'); } catch (e) { toast(e.message); } };
+  return h('div', { class: 'card c12' }, h('h2', {}, 'Resource bank', info('resources')),
+    total ? h('div', { class: 'muted', style: { marginBottom: '10px' } }, `${done} of ${total} items done across ${counted.length} resource${counted.length > 1 ? 's' : ''} · ${total - done} left (${pct(done / total)})`) : null,
+    rows.map(r => {
+      const cls = r.expired ? 'bad' : r.expiring_soon ? 'warn' : 'muted';
+      const inp = h('input', { type: 'number', placeholder: '+done', style: { width: '80px' }, 'aria-label': `Add done to ${r.name}` });
+      return h('div', { class: 'arsenal-row res-row' },
+        h('div', { class: 'row between', style: { gap: '8px', flexWrap: 'wrap' } },
+          h('b', {}, `${r.provider} · ${r.name}`),
+          h('span', { class: cls, style: { whiteSpace: 'nowrap' } }, r.expires_on ? (r.expired ? `Expired ${fmtDate(r.expires_on)}` : `${r.days_left}d left`) : 'No expiry')),
+        r.total_items ? h('div', { class: 'bar', style: { margin: '6px 0 4px' } }, h('i', { style: { width: pct(r.completion ?? 0) } })) : null,
+        h('div', { class: 'row', style: { gap: '12px', flexWrap: 'wrap', fontSize: '13px' } },
+          r.total_items ? h('span', {}, h('b', {}, r.remaining), ` left · ${r.completed_items}/${r.total_items} done (${pct(r.completion)})`) : h('span', { class: 'muted' }, 'No total set, so nothing to measure against. Edit it in Settings.'),
+          r.remaining === 0 && r.total_items ? h('span', { class: 'tag good' }, 'Finished') : null,
+          r.per_day_needed && !r.expired ? h('span', { class: cls }, `${r.per_day_needed}/day to finish before expiry`) : null,
+          r.logged ? h('span', { class: 'muted', title: 'Questions you logged in this app with this source, since the start date. Separate from the done count above, which you enter yourself.' },
+            r.logged.attempts ? `Logged here: ${r.logged.questions} questions, ${r.logged.correct}/${r.logged.attempts} correct` : 'Nothing logged here yet') : null),
+        h('div', { class: 'row', style: { gap: '6px', marginTop: '6px' } }, inp,
+          h('button', { class: 'ghost', onclick: () => bump(r, Math.trunc(+inp.value)) }, 'Update'),
+          r.logged?.questions > r.completed_items && r.total_items ? h('button', { class: 'ghost', title: 'Set done to the number of questions logged here', onclick: () => bump(r, Math.min(r.total_items, r.logged.questions) - r.completed_items) }, `Use logged count (${r.logged.questions})`) : null));
+    }));
+}
 // ---------- Your arsenal ----------
 const fmtFull = s => s ? new Date(s + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 function linkView(l) {
@@ -1548,3 +1575,55 @@ function applyTheme() {
   await go(location.hash.slice(1) || 'dashboard');
   if (!PROFILE.onboarding?.tour) setTimeout(() => startTour(0), 400);
 })();
+
+// ---------- guided session ----------
+const SESS = { i: 0, timer: null, left: 0, mute: false, started: null };
+const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
+VIEWS.session = async () => {
+  const s = await api('/session/today');
+  clearInterval(SESS.timer); SESS.timer = null;
+  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Import a plan in Plan Re-optimizer.');
+  if (SESS.date !== s.date) { SESS.date = s.date; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
+  SESS.i = Math.min(SESS.i, s.steps.length - 1);
+  const wrap = h('div', {});
+  const render = () => {
+    clearInterval(SESS.timer); SESS.timer = null;
+    const st = s.steps[SESS.i]; SESS.left = st.minutes * 60;
+    const clock = h('div', { class: 'big', 'data-testid': 'session-clock' }, fmtClock(SESS.left));
+    const startBtn = h('button', { onclick: () => {
+      if (SESS.timer) { clearInterval(SESS.timer); SESS.timer = null; startBtn.textContent = 'Resume'; return; }
+      SESS.started ||= new Date().toISOString();
+      SESS.timer = setInterval(() => { SESS.left--; clock.textContent = fmtClock(Math.max(0, SESS.left)); if (SESS.left <= 0) { clearInterval(SESS.timer); SESS.timer = null; speak('Time. Mark it done when you finish.'); toast('Time is up'); } }, 1000);
+      startBtn.textContent = 'Pause';
+    } }, 'Start timer');
+    const markDone = async () => {
+      try {
+        if (st.source === 'plan' && st.ref_id) await api('/plan/item/' + st.ref_id, { method: 'PUT', body: { done: true } });
+        if (st.source === 'mission' && st.ref_id) await api('/mission/task/' + st.ref_id, { method: 'PUT', body: { done: true } });
+        if (SESS.started && st.source !== 'break') await api('/sessions', { method: 'POST', body: { started_at: SESS.started, ended_at: new Date().toISOString(), kind: 'focus', planned_minutes: st.minutes, interruptions: 0, completed: true, task: st.title } }).catch(() => {});
+        SESS.started = null; st.done = true;
+        if (SESS.i < s.steps.length - 1) SESS.i++;
+        render(); speak(s.steps[SESS.i].script);
+      } catch (e) { fail(e); }
+    };
+    const doneCount = s.steps.filter(x => x.done).length;
+    wrap.replaceChildren(
+      h('p', { class: 'sub' }, `Step ${SESS.i + 1} of ${s.steps.length} · ${doneCount} done · ${s.total_minutes} min planned`),
+      h('div', { class: 'card', 'data-testid': 'session-step' },
+        h('p', { class: 'muted' }, s.stage_labels?.[st.stage] || st.stage, st.rollover ? ' · carried over' : ''),
+        h('h2', {}, st.done ? '✓ ' : '', st.title),
+        h('p', {}, st.script), st.reason ? h('p', { class: 'muted' }, st.reason) : null,
+        clock,
+        h('div', { class: 'row' }, startBtn,
+          h('button', { onclick: () => speak(st.script) }, '🔊 Read aloud'),
+          h('button', { onclick: () => { SESS.mute = !SESS.mute; if (SESS.mute) try { speechSynthesis.cancel(); } catch {} ; toast(SESS.mute ? 'Voice off' : 'Voice on'); } }, SESS.mute ? 'Unmute' : 'Mute'),
+          h('button', { class: 'primary', 'data-testid': 'session-done', onclick: markDone }, st.done ? 'Next' : 'Done')),
+        st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 4, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved yet; paste into your notes.)' }) : null,
+        h('div', { class: 'row' },
+          h('button', { disabled: SESS.i === 0, onclick: () => { SESS.i--; render(); } }, '← Back'),
+          h('button', { disabled: SESS.i === s.steps.length - 1, onclick: () => { SESS.i++; render(); } }, 'Skip →'))),
+      h('ol', {}, s.steps.map((x, k) => h('li', { class: k === SESS.i ? 'active' : '', style: { opacity: x.done ? .5 : 1 } }, `${x.title} · ${x.minutes} min`))));
+  };
+  render();
+  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Sit down, press Start, follow the voice.`, wrap);
+};

@@ -42,7 +42,27 @@ export function updateProfile(db, b) {
 
 // ---------- resources ----------
 export function listResources(db, now = new Date()) {
-  return db.prepare('SELECT * FROM resource ORDER BY priority, expires_on').all().map(r => resourcePace(r, now));
+  return db.prepare('SELECT * FROM resource ORDER BY priority, expires_on').all().map(r => ({ ...resourcePace(r, now), logged: loggedFor(db, r) }));
+}
+// Questions logged in this app whose source matches the resource's provider (e.g. "UWorld" -> uworld), counted since start_date.
+export function sourceForProvider(provider) {
+  const k = String(provider || '').toLowerCase().replace(/[^a-z]/g, '');
+  return SOURCES.find(s => s !== 'other' && s !== 'manual' && s !== 'generated' && (k === s || k.startsWith(s))) || null;
+}
+function loggedFor(db, r) {
+  const source = sourceForProvider(r.provider);
+  if (!source) return null;
+  const row = db.prepare(`SELECT COUNT(DISTINCT q.id) AS questions, COUNT(a.id) AS attempts, COALESCE(SUM(a.correct),0) AS correct
+    FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source=? AND (? IS NULL OR a.attempted_at >= ?)`).get(source, r.start_date, r.start_date);
+  return { source, questions: row.questions, attempts: row.attempts, correct: row.correct };
+}
+// Adds n to completed_items, capped at total (0 total = uncapped). Manual count stays the source of truth.
+export function bumpResource(db, id, n) {
+  const r = db.prepare('SELECT * FROM resource WHERE id=?').get(+id);
+  need(r, 'unknown resource'); n = Math.trunc(+n); need(Number.isFinite(n) && n !== 0, 'n must be a non-zero number');
+  const done = Math.max(0, r.total_items ? Math.min(r.total_items, r.completed_items + n) : r.completed_items + n);
+  db.prepare('UPDATE resource SET completed_items=? WHERE id=?').run(done, r.id);
+  return done;
 }
 export function resourcePace(r, now = new Date()) {
   const remaining = Math.max(0, r.total_items - r.completed_items);
