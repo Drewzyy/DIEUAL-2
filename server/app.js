@@ -14,7 +14,7 @@ import { AnkiClient, syncAnki, addCard, ankiSummary, ankiProgress, ankiDecks, re
 import { indexVault, searchVault, readNote, coverage } from './engine/vault.js';
 import { askTutor, routeModel } from './engine/tutor.js';
 import { generateQuestion, listGenerated, revealKey, suggestCard } from './engine/generator.js';
-import { createClaude, MODELS } from './engine/claude.js';
+import { createClaude, installClaude, MODELS } from './engine/claude.js';
 import { createProviders } from './engine/providers.js';
 import { createDrill } from './engine/drill.js';
 import * as G from './engine/gcal.js';
@@ -221,7 +221,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/ai/check', async () => ai.status({ force: true }));
   // Sign-in only runs when the user clicks a provider's Sign in button.
   on('POST', '/api/ai/prefer', ({ body }) => { const p = String(body?.provider || ''); if (!['claude', 'codex', 'gemini'].includes(p)) err(400, 'provider must be claude, codex or gemini'); setMeta(db, 'ai_prefer', p); return { preferred: p }; });
-  on('POST', '/api/ai/login', async ({ body }) => { if (!ai.login) err(400, 'not available'); try { return ai.login(String(body?.provider || '')); } catch (e) { err(e.status || 400, e.message); } });
+  on('POST', '/api/ai/install', async ({ body }) => { if (body?.confirm !== true) err(400, 'confirm required'); const r = await installClaude(); return { ...r, ...(await ai.status({ force: true })) }; });
+  on('POST', '/api/ai/login', async ({ body }) => { if (!ai.login) err(400, 'not available'); try { return await ai.login(String(body?.provider || '')); } catch (e) { err(e.status || 400, e.message); } });
   on('POST', '/api/plan/import', ({ body }) => {
     if (typeof body.html !== 'string' || body.html.length < 100) err(400, 'choose your Command Center .html file');
     return importCommandCenter(db, body.html, { vaultDir, progressJson: body.progress || null });

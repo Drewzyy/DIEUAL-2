@@ -276,3 +276,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - Bad attempted_at dates on recorded attempts now return 400.
 - Fixed after review: Pomodoro now updates only the timer text each second instead of re-rendering, and database constraint errors return 400 (errorStatus in server/app.js, tested).
 - Deferred on purpose: tracker import id changes (would duplicate history on next import), requiring update digests (would block updates if GitHub sends none), sync semantics and helper refactors.
+- 0.15.3: Claude sign-in and install from Settings with no terminal (claude auth login in background, free auth status check, Claude desktop app's bundled CLI detected).

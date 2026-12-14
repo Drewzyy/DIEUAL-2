@@ -128,6 +128,8 @@ export function createProviders({ claude, env = process.env, platform = process.
   /** Opens a terminal window running the provider's own sign-in (it opens the browser popup). Constant command only. */
   function login(name, { launch = spawnImpl } = {}) {
     if (!PROVIDERS[name]) throw err('bad_provider', 'unknown provider');
+    // Claude: no terminal. Runs `claude auth login` in the background; it opens the browser and we return the link too.
+    if (name === 'claude' && claude.login) return claude.login().then(r => ({ ...r, provider: name, hint: r.url ? 'Finish signing in in your browser. If it did not open, use the link.' : 'Finish signing in in your browser.' }));
     const cli = name === 'claude' ? (find('claude') || { bin: 'claude' }) : find(name);
     if (!cli) throw err('not_installed', `${PROVIDERS[name].label} CLI is not installed on this computer`);
     if (/["'`$%!&|;<>\r\n]/.test(cli.bin)) throw err('cli_error', 'CLI path has characters that cannot be passed safely');

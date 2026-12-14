@@ -1204,10 +1204,10 @@ function aiCard(ai) {
   const out = h('p', { class: 'muted', id: 'ai-status' }, state + (ai.error && !ready ? ` (${ai.error})` : ''));
   return h('div', { class: 'card c6' }, h('h2', {}, 'AI (account logins, no API keys)'), out,
     h('p', { class: 'muted' }, 'The tutor, question generator and card suggestions run through the Claude Code app on this computer, using your own Claude account. There is no API key. Usage counts against your Claude plan. Fast answers use Haiku; hard multi-step questions use Sonnet.'),
-    ready ? null : h('ol', { class: 'muted', style: { paddingLeft: '18px' } },
-      h('li', {}, 'Install Claude Code (see claude.com/claude-code).'),
-      h('li', {}, 'Open a terminal, run claude once, and sign in with your Claude account.'),
-      h('li', {}, 'Come back here and press Check again.')),
+    ready ? null : h('p', { class: 'muted' }, ai.installed ? 'Press Sign in with Claude. Your browser opens the Claude sign-in page. Approve it, then press Check again.' : 'Press Install Claude Code. It downloads Anthropic\'s official installer in the background (about a minute). Then press Sign in with Claude.'),
+    ready ? null : h('div', { class: 'row' },
+      ai.installed ? null : h('button', { class: 'primary', id: 'ai-install', onclick: async e => { if (!confirm('Download and install Claude Code from claude.ai? No terminal opens.')) return; e.target.disabled = true; e.target.textContent = 'Installing…'; try { await api('/ai/install', { method: 'POST', body: { confirm: true } }); toast('Installed. Now sign in.'); go('settings'); } catch (er) { fail(er); e.target.disabled = false; e.target.textContent = 'Install Claude Code'; } } }, 'Install Claude Code'),
+      ai.installed ? h('button', { class: 'primary', id: 'ai-signin', onclick: async e => { e.target.disabled = true; try { const r = await api('/ai/login', { method: 'POST', body: { provider: 'claude' } }); out.textContent = r.hint || ''; if (r.url) out.append(' ', h('a', { href: r.url, target: '_blank', rel: 'noopener' }, 'Open sign-in page')); } catch (er) { fail(er); } e.target.disabled = false; } }, 'Sign in with Claude') : null),
     ai.providers ? h('div', { class: 'row', style: { margin: '8px 0' } }, h('label', { for: 'ai-pref' }, 'Chat and tutor use first: '),
       h('select', { id: 'ai-pref', onchange: async e => { try { await api('/ai/prefer', { method: 'POST', body: { provider: e.target.value } }); toast('Saved. ' + (e.target.value === 'claude' ? 'Claude first.' : `${e.target.selectedOptions[0].textContent} first when signed in, Claude after.`)); } catch (er) { fail(er); } } },
         ai.providers.map(pv => h('option', { value: pv.name, selected: (ai.preferred || 'claude') === pv.name }, pv.label + (pv.signed_in ? '' : ' (not signed in)'))))) : null,
@@ -1215,7 +1215,7 @@ function aiCard(ai) {
       h('p', { class: 'muted', style: { margin: '0 0 6px', fontSize: '12px' } }, 'If Claude is out of usage or signed out, the app uses the next one that is installed and signed in. Each uses your own account login, never an API key.' + (ai.last_used ? ` Last answer came from: ${ai.last_used}.` : '')),
       ...ai.providers.map(pv => h('div', { class: 'row', style: { justifyContent: 'space-between', margin: '4px 0' } },
         h('span', {}, `${pv.label}: `, h('b', { class: pv.signed_in ? 'good' : 'muted' }, pv.signed_in ? 'signed in' : pv.installed ? 'not signed in' : 'not installed')),
-        pv.installed && !pv.signed_in ? h('button', { onclick: async e => { e.target.disabled = true; try { const r = await api('/ai/login', { method: 'POST', body: { provider: pv.name } }); toast('Sign-in window opened. ' + (r.hint || '') + ' Then press Check again.'); } catch (er) { fail(er); } e.target.disabled = false; } }, 'Sign in') : null))) : null,
+        pv.installed && !pv.signed_in && pv.name !== 'claude' ? h('button', { onclick: async e => { e.target.disabled = true; try { const r = await api('/ai/login', { method: 'POST', body: { provider: pv.name } }); toast('Sign-in window opened. ' + (r.hint || '') + ' Then press Check again.'); } catch (er) { fail(er); } e.target.disabled = false; } }, 'Sign in') : null))) : null,
     h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'primary', onclick: async e => { e.target.disabled = true; out.textContent = 'Checking…'; try { await api('/ai/check', { method: 'POST' }); go('settings'); } catch (er) { fail(er); e.target.disabled = false; } } }, 'Check again')));
 }
 VIEWS.settings = async () => {

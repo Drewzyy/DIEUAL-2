@@ -37,6 +37,20 @@ export function buildArgs({ model = MODELS.fast, system, stream = true } = {}) {
 // installed through npm (a `claude.cmd` shim, which Windows cannot execute without cmd.exe) do we use a shell, and then only
 // with constant arguments (see buildShellArgs): nothing derived from user input ever reaches the command line.
 const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+const listDir = d => { try { return fs.readdirSync(d); } catch { return []; } };
+const verKey = v => v.split(/[.-]/).map(n => String(Number(n) || 0).padStart(6, '0')).join('.');
+
+/** Claude Code copies that the Claude desktop app keeps for itself (newest version first). Used when no standalone install exists. */
+export function desktopBundles({ env = process.env, platform = process.platform, readdir = listDir } = {}) {
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const roots = platform === 'win32' ? [env.APPDATA && P.join(env.APPDATA, 'Claude', 'claude-code'), env.LOCALAPPDATA && P.join(env.LOCALAPPDATA, 'Claude', 'claude-code')]
+    : platform === 'darwin' ? [env.HOME && P.join(env.HOME, 'Library', 'Application Support', 'Claude', 'claude-code')]
+    : [env.HOME && P.join(env.HOME, '.config', 'Claude', 'claude-code')];
+  const names = platform === 'win32' ? ['claude.exe'] : ['claude', P.join('claude.app', 'Contents', 'MacOS', 'claude')];
+  const out = [];
+  for (const r of roots.filter(Boolean)) for (const v of readdir(r).filter(v => /^\d/.test(v)).sort((a, b) => verKey(b).localeCompare(verKey(a)))) for (const n of names) out.push(P.join(r, v, n));
+  return out;
+}
 
 /** `{ bin, shell, kind }`. Injectable env/platform/exists so Windows behavior is testable anywhere. */
 export function resolveClaude({ env = process.env, platform = process.platform, exists = isFile } = {}) {
@@ -53,12 +67,13 @@ export function resolveClaude({ env = process.env, platform = process.platform, 
       '/usr/local/bin/claude',
       home && P.join(home, '.npm-global', 'bin', 'claude'),
       ...pathDirs.map(d => P.join(d, 'claude')),
+      ...desktopBundles({ env, platform }),
     ].filter(Boolean);
     for (const p of cands) if (exists(p)) return { bin: p, shell: false, kind: 'native' };
     return { bin: 'claude', shell: false, kind: 'path' };
   }
   const dirs = (env.PATH || env.Path || '').split(';').filter(Boolean);
-  const native = [env.USERPROFILE && P.join(env.USERPROFILE, '.local', 'bin', 'claude.exe'), ...dirs.map(d => P.join(d, 'claude.exe'))].filter(Boolean);
+  const native = [env.USERPROFILE && P.join(env.USERPROFILE, '.local', 'bin', 'claude.exe'), ...dirs.map(d => P.join(d, 'claude.exe')), ...desktopBundles({ env, platform })].filter(Boolean);
   for (const p of native) if (exists(p)) return { bin: p, shell: false, kind: 'native' };
   const shims = [...dirs.map(d => P.join(d, 'claude.cmd')), env.APPDATA && P.join(env.APPDATA, 'npm', 'claude.cmd')].filter(Boolean);
   for (const p of shims) if (exists(p)) return { bin: p, shell: true, kind: 'npm-shim' };
@@ -202,9 +217,20 @@ export function createClaude({ bin, shell, platform = process.platform, spawnImp
     c.on('error', e => fin({ missing: e.code === 'ENOENT', error: e.message }));
     c.on('close', code => fin(code === 0 && out.trim() ? { version: out.trim().replace(/\s*\(Claude Code\)\s*$/, '') } : { error: `claude --version exited with code ${code}` }));
   });
+  // `claude auth status` reads the saved login: free, no tokens. Only an unclear answer falls back to a one-word paid probe.
+  const authStatus = () => new Promise(resolve => {
+    let out = '', c; const t = setTimeout(() => { try { c?.kill('SIGKILL'); } catch {} resolve(null); }, 15_000);
+    try { c = spawnImpl(shell ? shellQuote(bin, 'the claude path') : bin, ['auth', 'status', '--json'], { cwd: workDir(), env, shell: !!shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch { clearTimeout(t); return resolve(null); }
+    c.stdout.on('data', d => { out += d; });
+    c.on('error', () => { clearTimeout(t); resolve(null); });
+    c.on('close', () => { clearTimeout(t); try { const j = JSON.parse(out); resolve(typeof j.loggedIn === 'boolean' ? j.loggedIn : null); } catch { resolve(null); } });
+  });
   async function probe() {
     const v = await version();
-    if (v.error) return { installed: false, version: null, signed_in: false, error: v.missing ? 'Claude Code is not installed (the `claude` command was not found).' : v.error };
+    if (v.error) return { installed: false, version: null, signed_in: false, error: v.missing ? 'Claude Code is not installed on this computer.' : v.error };
+    const a = await authStatus();
+    if (a === true) return { installed: true, version: v.version, signed_in: true, error: null };
+    if (a === false) return { installed: true, version: v.version, signed_in: false, error: 'not signed in' };
     try { await runClaude({ model: MODELS.fast, prompt: 'Reply with the single word OK.', bin, shell, platform, spawnImpl, env, timeoutMs: probeTimeoutMs }); return { installed: true, version: v.version, signed_in: true, error: null }; }
     catch (e) { return { installed: true, version: v.version, signed_in: false, error: e.message }; }
   }
@@ -214,5 +240,42 @@ export function createClaude({ bin, shell, platform = process.platform, spawnImp
     const s = await inflight; cache = { ...s, at: Date.now() };
     return s;
   }
-  return { run, status };
+  let loginChild = null;
+  /** Starts `claude auth login --claudeai` in the background (no terminal). It opens the browser; we also hand back the link
+   * in case the browser does not open. The process waits for the browser to finish, then exits; killed after 10 minutes. */
+  function login({ waitMs = 8000 } = {}) {
+    if (shell) throw Object.assign(new Error('Sign-in from the app needs the native Claude Code install. Press Install Claude Code.'), { status: 400 });
+    try { loginChild?.kill('SIGKILL'); } catch {}
+    return new Promise((resolve, reject) => {
+      let out = '', done = false, c;
+      const fin = v => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+      const t = setTimeout(() => fin({ started: true, url: null }), waitMs);
+      try { c = loginChild = spawnImpl(bin, ['auth', 'login', '--claudeai'], { cwd: workDir(), env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      catch (e) { clearTimeout(t); return reject(Object.assign(new Error(e.code === 'ENOENT' ? 'Claude Code is not installed' : e.message), { status: 400 })); }
+      const kill = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} }, 10 * 60_000); kill.unref?.();
+      const onData = d => { out += d; const m = out.match(/https:\/\/claude\.(?:ai|com)\/\S+/); if (m) fin({ started: true, url: m[0] }); };
+      c.stdout?.on('data', onData); c.stderr?.on('data', onData);
+      c.on('error', e => { clearTimeout(t); if (!done) { done = true; reject(Object.assign(new Error(e.code === 'ENOENT' ? 'Claude Code is not installed' : e.message), { status: 400 })); } });
+      c.on('close', () => { clearTimeout(kill); cache = null; if (loginChild === c) loginChild = null; fin({ started: true, url: null, finished: true }); });
+    });
+  }
+  return { run, status, login };
+}
+
+/** Command that runs the official Claude Code installer, hidden, with no terminal. Constant strings only. */
+export function installCommand(platform = process.platform) {
+  if (platform === 'win32') return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex']];
+  return ['/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash']];
+}
+export function installClaude({ platform = process.platform, spawnImpl = spawn, env = childEnv(), timeoutMs = 10 * 60_000 } = {}) {
+  const [cmd, args] = installCommand(platform);
+  return new Promise((resolve, reject) => {
+    let log = '', c;
+    try { c = spawnImpl(cmd, args, { env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return reject(Object.assign(new Error(e.message), { status: 502 })); }
+    const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} reject(Object.assign(new Error('installer took more than 10 minutes'), { status: 504 })); }, timeoutMs);
+    const add = d => { if (log.length < 4000) log += d; };
+    c.stdout?.on('data', add); c.stderr?.on('data', add);
+    c.on('error', e => { clearTimeout(t); reject(Object.assign(new Error(e.message), { status: 502 })); });
+    c.on('close', code => { clearTimeout(t); code === 0 ? resolve({ installed: true }) : reject(Object.assign(new Error(`installer failed (code ${code}): ${log.trim().slice(-300)}`), { status: 502 })); });
+  });
 }
