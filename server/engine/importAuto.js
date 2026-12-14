@@ -13,7 +13,7 @@ import { parseAnkiText, importAnkiText } from './ankiText.js';
 
 export const MAX_IMPORT_BYTES = 512 * 1024 * 1024;
 const MAX_TEXT = 30 * 1024 * 1024;
-export const ACCEPTED = 'MCAT Ascend imports: a Command Center .html file, a Q Tracker .xlsx (with a "Question Review" sheet), an Anki .apkg or .colpkg package, or an Anki plain-text export (.txt / .csv with front and back columns).';
+export const ACCEPTED = 'MCAT Ascend imports: a Command Center .html file, a Q Tracker .xlsx (with a "Question Review" sheet), an Anki .apkg or .colpkg package, an Anki plain-text export (.txt / .csv with front and back columns), or a .jpg / .png photo or screenshot.';
 
 const MAGIC = [
   [[0x25, 0x50, 0x44, 0x46], 'a PDF document'], [[0x89, 0x50, 0x4e, 0x47], 'a PNG image'], [[0xff, 0xd8, 0xff], 'a JPEG image'], [[0x47, 0x49, 0x46, 0x38], 'a GIF image'],

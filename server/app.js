@@ -32,6 +32,7 @@ import { importCommandCenter, importProgress, planToday, planSchedule, setItemDo
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
 import { importAuto, MAX_IMPORT_BYTES } from './engine/importAuto.js';
+import { importImage, imageType } from './engine/imageImport.js';
 import { spawn } from 'node:child_process';
 import { getArsenal, getStrategies, saveStratNote } from './engine/arsenal.js';
 import { writeArsenalNotes } from './engine/arsenalVault.js';
@@ -242,6 +243,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/import/auto', ({ body, query }) => {
     const buf = Buffer.isBuffer(body.data) ? body.data : Buffer.from(String(body.data || ''), 'base64');
     if (!buf.length) err(400, 'the file is empty');
+    const name = String(body.name || query.get('name') || 'file').slice(0, 200);
+    if (imageType(buf)) return importImage(db, { name, buf }, { vaultDir }).catch(e => err(e.status || 412, `Could not read "${name}": ${e.message}`));
     return importAuto(db, { name: String(body.name || query.get('name') || 'file').slice(0, 200), buf }, { vaultDir });
   }, { limit: Math.ceil(MAX_IMPORT_BYTES * 1.4), upload: true });
   on('POST', '/api/plan/progress', ({ body }) => importProgress(db, body.progress));

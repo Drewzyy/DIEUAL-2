@@ -1483,14 +1483,15 @@ function ankiTextReportList(r) {
     h('li', {}, `Decks: ${Object.entries(r.decks).map(([d, c]) => `${d} (${c})`).join(', ')}`),
     ...(r.warnings || []).map(w => h('li', { class: 'warn' }, w)));
 }
-const REPORT_LIST = { plan: planReportList, tracker: trackerReportList, anki_package: ankiPackageReportList, anki_text: ankiTextReportList };
-const KIND_LABEL = { plan: 'Study plan', tracker: 'Question tracker', anki_package: 'Anki package', anki_text: 'Anki text export' };
+const imageReportList = r => h('ul', {}, h('li', {}, r?.note ? `Saved the text as a new note: ${r.note}` : 'Text read (no vault set, so it was not saved).'));
+const REPORT_LIST = { image_text: imageReportList, plan: planReportList, tracker: trackerReportList, anki_package: ankiPackageReportList, anki_text: ankiTextReportList };
+const KIND_LABEL = { plan: 'Study plan', tracker: 'Question tracker', anki_package: 'Anki package', anki_text: 'Anki text export', image_text: 'Image text' };
 
 // ---------- drop anywhere ----------
 // A full-window overlay while files are dragged over the app (also inside the Tauri webview, whose own drag-drop handler is disabled so
 // these HTML5 events fire). A depth counter copes with dragenter/dragleave firing for every child element; a short silence timer
 // recovers if the browser never sends the final dragleave. preventDefault on dragover/drop stops the browser navigating to the file.
-const DROP_TYPES = [['Command Center .html', 'your day-by-day plan'], ['Q Tracker .xlsx', 'every logged question'], ['Anki .apkg / .colpkg', 'cards and full review history'], ['Anki text export .txt / .csv', 'flashcards (no history)']];
+const DROP_TYPES = [['Command Center .html', 'your day-by-day plan'], ['Q Tracker .xlsx', 'every logged question'], ['Anki .apkg / .colpkg', 'cards and full review history'], ['Anki text export .txt / .csv', 'flashcards (no history)'], ['Photo or screenshot .jpg / .png', 'read by Claude: flashcards import, other text becomes a note']];
 const dropEl = h('div', { id: 'dropzone', class: 'dropzone', hidden: true, 'aria-hidden': 'true' },
   h('div', { class: 'dz-box' }, h('div', { class: 'dz-arrow' }, '⇩'), h('h2', {}, 'Drop to import'),
     h('ul', {}, DROP_TYPES.map(([t, d]) => h('li', {}, h('b', {}, t), ` · ${d}`))),
@@ -1541,7 +1542,8 @@ function importDataCard() {
       h('li', {}, h('b', {}, 'Command Center .html'), ': your day-by-day plan, coach and full-length scores.'),
       h('li', {}, h('b', {}, 'Q Tracker .xlsx'), ': every logged question (needs the “Question Review” sheet).'),
       h('li', {}, h('b', {}, 'Anki .apkg or .colpkg'), ': cards and full review history, read-only, deduplicated with AnkiConnect. If a package from a recent Anki version cannot be read, export again with “Support older Anki versions” ticked.'),
-      h('li', {}, h('b', {}, 'Anki text export .txt / .csv'), ': front/back flashcards only (these files hold no review history).')),
+      h('li', {}, h('b', {}, 'Anki text export .txt / .csv'), ': front/back flashcards only (these files hold no review history).'),
+      h('li', {}, h('b', {}, 'Photo or screenshot .jpg / .png'), ': Claude on this computer reads it (your sign-in, no API key). Flashcards or term/definition lists import as cards; any other text is saved as a new note in your vault Inbox.')),
     h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Re-importing is safe: nothing is duplicated. Imports never change Anki, and vault notes are never overwritten. Anything else you drop is refused with a message saying what it looks like.'),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => pick.click() }, 'Choose files…'), pick, h('span', { class: 'muted', style: { fontSize: '12px' } }, 'or just drop them anywhere')));
 }

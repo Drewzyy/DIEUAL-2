@@ -289,3 +289,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.13: Tutor can read all app data and propose changes (plan, checklist, missed reviews, profile, Anki new cards, new vault notes) that run only after you press Apply; works in the extension too. Checking items off no longer jumps to the top of the page.
 - 0.15.14: tutor answers after a lookup now display in full (server sends cleaned final text); page analysis runs without tools; e2e checks checklist toggles keep scroll.
 - 0.15.15: tutor can see the whole plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters chapter-first, add_plan_item, edit_plan_item skip/rename). All need Apply. Plan reads clip at 12k chars.
+- 0.15.16: Import accepts .jpg/.png. Claude (your sign-in, Haiku, Read tool only on that one file) transcribes it; flashcards import as Anki text, other text becomes a new note in vault Inbox/.
