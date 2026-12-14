@@ -91,8 +91,19 @@ export async function installDesktopUpdate(info, { fetchImpl = fetch, platform =
   const spawn = spawnImpl || (await import('node:child_process')).spawn;
   const go = (cmd, args) => { const c = spawn(cmd, args, { detached: true, stdio: 'ignore' }); c.unref?.(); return c; };
   if (platform === 'win32') {
-    go(file, []);
-    return { started: true, file, how: 'installer' };
+    // Silent install (/S), then reopen the app. The app exe sits next to this engine sidecar.
+    const exeDir = path.dirname(execPath);
+    let appExe = null;
+    try { appExe = fs.readdirSync(exeDir).find(n => /\.exe$/i.test(n) && !/engine|uninstall/i.test(n)); } catch {}
+    const ps = s => `'${String(s).replace(/'/g, "''")}'`;
+    const cmd = [
+      parentPid ? `Wait-Process -Id ${parentPid} -ErrorAction SilentlyContinue` : `Start-Sleep 2`,
+      `Start-Process -Wait -FilePath ${ps(file)} -ArgumentList '/S'`,
+      appExe ? `Start-Process -FilePath ${ps(path.join(exeDir, appExe))}` : '',
+    ].filter(Boolean).join('; ');
+    go('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd]);
+    if (parentPid) { try { process.kill(parentPid); } catch {} }
+    return { started: true, file, how: 'silent-installer', relaunch: appExe };
   }
   const app = appBundleOf(execPath);
   if (!app) throw new Error('Cannot find the installed MCAT Ascend.app to replace');

@@ -1546,6 +1546,30 @@ async function installUpdate(btn) {
   try { await api('/update/install', { method: 'POST' }); toast('Update downloaded. Installing now: the app will close and reopen.'); }
   catch (e) { if (btn) { btn.disabled = false; btn.textContent = 'Update now'; } fail(e); }
 }
+// One-click update: the ⟳ next to the title. Spins while it checks, downloads and restarts.
+async function quickUpdate(btn) {
+  if (btn.classList.contains('spin')) return;
+  btn.classList.add('spin');
+  const stop = msg => { btn.classList.remove('spin'); if (msg) toast(msg); };
+  try {
+    const u = await api('/update/check', { method: 'POST' });
+    if (u.status === 'current') return stop(`Up to date (${u.latest || u.version || 'latest'}).`);
+    if (u.status === 'unsupported') return stop('Updating from here works in the installed app only.');
+    if (u.status === 'error') return stop('Update failed: ' + u.error);
+    if (u.status === 'available') {
+      await api('/update/install', { method: 'POST' });
+      toast(`Installing ${u.latest}. The app will close and reopen by itself.`);
+      return;
+    }
+    if (u.status === 'ready') {
+      await api('/restart', { method: 'POST' });
+      toast(`Restarting into ${u.latest}…`);
+      setTimeout(() => location.reload(), 4000);
+      return;
+    }
+    stop('Update status: ' + u.status);
+  } catch (e) { stop(); fail(e); }
+}
 async function watchUpdate() {
   for (let i = 0; i < 40; i++) {
     let u; try { u = await api('/update'); } catch { return; }
@@ -1576,7 +1600,7 @@ function applyTheme() {
     const cur = await api('/curriculum');
     CONCEPTS = cur.flatMap(t => t.concepts.map(c => ({ ...c, topic_name: t.name })));
   } catch (e) { $('#main').replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Cannot reach the local engine'), h('p', {}, e.message))); return; }
-  applyTheme(); renderPomo(); watchUpdate(); startNotifications();
+  applyTheme(); renderPomo(); watchUpdate(); document.getElementById("update-btn")?.addEventListener("click", e => quickUpdate(e.currentTarget)); startNotifications();
   await go(location.hash.slice(1) || 'dashboard');
   if (!PROFILE.onboarding?.tour) setTimeout(() => startTour(0), 400);
 })();

@@ -31,9 +31,20 @@ test('windows: downloads, verifies, launches the installer detached', async () =
     spawnImpl: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { unref() {} }; } });
   assert.equal(r.started, true);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].cmd, /MCAT-Ascend-Setup\.exe$/);
+  assert.equal(calls[0].cmd, 'powershell.exe');
   assert.equal(calls[0].opts.detached, true);
-  assert.deepEqual(fs.readFileSync(calls[0].cmd), body);
+  const ps = calls[0].args.at(-1);
+  assert.match(ps, /Start-Process -Wait -FilePath '.*MCAT-Ascend-Setup\.exe' -ArgumentList '\/S'/);
+  assert.deepEqual(fs.readFileSync(r.file), body);
+});
+
+test('windows: reopens the app exe that sits next to the engine after installing', async () => {
+  const dir = tmp(); fs.writeFileSync(path.join(dir, 'mcat-ascend-engine.exe'), ''); fs.writeFileSync(path.join(dir, 'MCAT Ascend.exe'), '');
+  const calls = [];
+  const r = await installDesktopUpdate({ newer: true, assets }, { fetchImpl: fetchOk, platform: 'win32', tmpDir: tmp(), parentPid: null,
+    execPath: path.join(dir, 'mcat-ascend-engine.exe'), spawnImpl: (cmd, args) => { calls.push(args); return { unref() {} }; } });
+  assert.equal(r.relaunch, 'MCAT Ascend.exe');
+  assert.match(calls[0].at(-1), /Start-Process -FilePath '.*MCAT Ascend\.exe'$/);
 });
 
 test('mac: writes a swap script that keeps a rollback and reopens the app', async () => {

@@ -542,6 +542,13 @@ try {
     if (/null/.test(txt)) throw new Error('plan page shows "null": ' + txt.match(/.{0,40}null.{0,40}/)[0]);
   });
 
+  await step('update button next to the title spins and reports', async () => {
+    await page.goto(base + '/#session'); await page.waitForSelector('[data-testid=update-btn]');
+    await page.click('[data-testid=update-btn]');
+    await page.waitForFunction(() => /installed app only|Up to date|Update failed/.test(document.querySelector('#toast')?.textContent || ''));
+    await page.waitForFunction(() => !document.querySelector('[data-testid=update-btn]').classList.contains('spin'));
+  });
+
   assert.deepEqual(errors, [], 'browser console errors');
   console.log(`\n${passed} e2e steps passed; screenshots in ${shots}`);
 } finally { await browser.close(); app.server.close(); }

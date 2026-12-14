@@ -192,3 +192,8 @@ details summary { cursor: pointer; }
 
 .notif-stack { position: fixed; right: 16px; bottom: 80px; z-index: 46; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
 .notice { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--accent); box-shadow: var(--shadow); font-size: 13px; }
+
+.update-btn { margin-left: 6px; background: none; border: 0; padding: 0 4px; font-size: 16px; line-height: 1; color: var(--accent); cursor: pointer; vertical-align: middle; display: inline-block; }
+.update-btn:hover { opacity: .75; }
+.update-btn.spin { animation: update-spin 1s linear infinite; cursor: progress; }
+@keyframes update-spin { to { transform: rotate(360deg); } }
