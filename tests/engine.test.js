@@ -255,3 +255,19 @@ test('guided session orders plan + mission into one day with breaks and no dupli
   assert.equal(s.anki_due, 40);
   assert.equal(s.done, 0);
 });
+
+test('question review: 3-day window, archive old misses, mindset and guess saved', () => {
+  const db = fresh();
+  const now = new Date('2026-12-14T12:00:00Z');
+  const old = S.recordAttempt(db, { source: 'uworld', external_id: 'o1', concept_id: 'enzyme-inhibition', correct: false, confidence: 2, attempted_at: '2026-12-05T10:00:00Z' });
+  const recent = S.recordAttempt(db, { source: 'uworld', external_id: 'r1', concept_id: 'enzyme-inhibition', correct: false, confidence: 2, attempted_at: '2026-12-13T10:00:00Z' });
+  assert.deepEqual(S.listMissed(db, { days: 3, now }).map(m => m.id), [recent.missed_id]);
+  assert.equal(S.archiveOldMissed(db, { days: 3, now }).archived, 1);
+  assert.equal(S.archiveOldMissed(db, { days: 3, now }).archived, 0);
+  assert.deepEqual(S.listMissed(db, { archived: false }).map(m => m.id), [recent.missed_id]);
+  assert.equal(S.listMissed(db).length, 2);
+  S.reviewMissed(db, recent.missed_id, { mindset: 'rushed the graph', guessed: true });
+  const r = S.listMissed(db).find(m => m.id === recent.missed_id);
+  assert.equal(r.mindset, 'rushed the graph'); assert.equal(r.guessed, 1);
+  assert.ok(old.missed_id);
+});

@@ -149,13 +149,23 @@ function tryResolve(db, conceptId, attemptId, at, conf) {
   }
 }
 
-export function listMissed(db, { status } = {}) {
+export function listMissed(db, { status, days, archived = true, now = new Date() } = {}) {
+  const where = [], args = [];
+  if (status) { where.push('m.status=?'); args.push(status); }
+  if (!archived) where.push('m.archived_at IS NULL');
+  if (days) { where.push('a.attempted_at>=?'); args.push(new Date(+now - days * 864e5).toISOString()); }
   const rows = db.prepare(`SELECT m.*, a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.reasoning,
     a.blind_review_answer, a.blind_review_correct, q.source, q.external_id, q.concept_id, q.topic_id, q.section, q.stem_note, c.name concept_name
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id
-    LEFT JOIN concept c ON c.id=q.concept_id ${status ? 'WHERE m.status=?' : ''} ORDER BY a.attempted_at DESC`).all(...(status ? [status] : []));
+    LEFT JOIN concept c ON c.id=q.concept_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.attempted_at DESC`).all(...args);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
   return rows.map(r => ({ ...r, categories: cats.all(r.id).map(x => x.category) }));
+}
+// Archive misses older than the review window. Nothing is deleted; archived rows stay queryable.
+export function archiveOldMissed(db, { days = 3, now = new Date() } = {}) {
+  const cut = new Date(+now - days * 864e5).toISOString();
+  const r = db.prepare(`UPDATE missed_review SET archived_at=? WHERE archived_at IS NULL AND attempt_id IN (SELECT id FROM question_attempt WHERE attempted_at<?)`).run(now.toISOString(), cut);
+  return { archived: r.changes };
 }
 export function reviewMissed(db, id, b) {
   const m = db.prepare('SELECT * FROM missed_review WHERE id=?').get(id);
@@ -163,6 +173,8 @@ export function reviewMissed(db, id, b) {
   return tx(db, () => {
     const f = ['testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway'];
     const vals = f.map(k => b[k] ?? m[k]);
+    if (b.mindset != null) db.prepare('UPDATE missed_review SET mindset=? WHERE id=?').run(String(b.mindset), id);
+    if (b.guessed != null) db.prepare('UPDATE missed_review SET guessed=? WHERE id=?').run(b.guessed ? 1 : 0, id);
     if (b.blind_review_answer != null) db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=? WHERE id=?')
       .run(b.blind_review_answer, b.blind_review_correct == null ? null : (b.blind_review_correct ? 1 : 0), m.attempt_id);
     if (Array.isArray(b.categories)) {

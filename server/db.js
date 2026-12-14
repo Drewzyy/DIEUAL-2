@@ -448,6 +448,12 @@ export const MIGRATIONS = [
   CREATE TABLE anki_live (id INTEGER PRIMARY KEY, at TEXT NOT NULL, event TEXT NOT NULL, card_id INTEGER, note_id INTEGER, deck TEXT, tags TEXT, ease INTEGER, time_ms INTEGER);
   CREATE INDEX anki_live_at ON anki_live(at);
   `,
+  // 14: question review. Archive old misses (3-day review window), plus the user's mindset and guess flag.
+  `
+  ALTER TABLE missed_review ADD COLUMN archived_at TEXT;
+  ALTER TABLE missed_review ADD COLUMN mindset TEXT;
+  ALTER TABLE missed_review ADD COLUMN guessed INTEGER;
+  `,
 ];
 
 export function openDb(file) {

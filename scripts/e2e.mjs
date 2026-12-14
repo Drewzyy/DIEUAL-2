@@ -27,7 +27,7 @@ const base = `http://127.0.0.1:${app.server.address().port}`;
 const browser = await chromium.launch();
 const errors = [];
 let passed = 0;
-const NAV_RENAMED = { 'Question Lab': 'Log Questions', 'Missed Questions': 'Question Review', 'Strategies': 'Strats' };
+const NAV_RENAMED = { 'Question Lab': 'Question Review', 'Missed Questions': 'Question Review', 'Strategies': 'Strats' };
 async function nav(pg, label) {
   label = NAV_RENAMED[label] || label;
   const link = pg.locator('nav a', { hasText: label }).first();
@@ -111,13 +111,16 @@ try {
   });
 
   await step('log a confident miss and a correct attempt', async () => {
-    await nav(page, 'Question Lab');
+    await nav(page, 'Question Review');
+    await page.click('summary:has-text("Log a question manually")');
     await page.selectOption('#l-concept', 'enzyme-inhibition');
     await page.selectOption('#l-correct', '0'); await page.selectOption('#l-conf', '4');
     await page.fill('#l-mine', 'C'); await page.fill('#l-key', 'A'); await page.fill('#l-why', 'Thought Vmax drops for competitive');
     await page.click('.chip:has-text("conceptual misunderstanding")');
     await page.click('text=Log attempt');
-    await page.waitForSelector('text=Sent to Missed Questions');
+    await page.waitForSelector('text=Added to your review queue');
+    await page.waitForTimeout(300);
+    await page.click('summary:has-text("Log a question manually")');
     await page.selectOption('#l-concept', 'operant-conditioning');
     await page.selectOption('#l-correct', '1'); await page.click('text=Log attempt');
     await page.waitForTimeout(300);
@@ -392,6 +395,7 @@ try {
 
   await step('question lab: confidence must be rated before an answer is revealed; a wrong answer offers the Socratic "Why was I wrong?"', async () => {
     await page.goto(`${base}/#practice`); await page.goto(`${base}/#questions`);
+    await page.click('summary:has-text("Original practice questions")');
     await page.waitForSelector('.choice');
     const card = page.locator('.card .card:has(.choice)').first();
     await card.locator('.choice[data-k=D]').click();

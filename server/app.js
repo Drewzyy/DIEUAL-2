@@ -157,7 +157,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('GET', '/api/strategies', () => getStrategies(db));
   on('PUT', '/api/strategies/notes/:key', ({ params, body }) => saveStratNote(db, params.key, body.body));
   on('POST', '/api/arsenal/notes', () => writeArsenalNotes(db, vaultDir));
-  on('GET', '/api/missed', ({ query }) => S.listMissed(db, { status: query.get('status') || undefined }));
+  on('GET', '/api/missed', ({ query }) => S.listMissed(db, { status: query.get('status') || undefined, days: +query.get('days') || undefined, archived: query.get('archived') !== '0' }));
+  on('POST', '/api/missed/archive-old', ({ body }) => S.archiveOldMissed(db, { days: +body?.days || 3 }));
   on('PUT', '/api/missed/:id', ({ params, body }) => S.reviewMissed(db, +params.id, body));
   on('GET', '/api/patterns', () => S.errorPatterns(db));
   on('GET', '/api/mission', () => generateMission(db));
