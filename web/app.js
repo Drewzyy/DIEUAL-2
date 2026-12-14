@@ -79,6 +79,7 @@ const ROUTES = [
 const VIEWS = {};
 let current = 'dashboard';
 async function go(route) {
+  document.body.classList.remove('focus-mode');
   current = VIEWS[route] ? route : 'dashboard';
   if (location.hash.slice(1) !== current) history.replaceState(null, '', '#' + current);
   renderNav();
@@ -1261,6 +1262,8 @@ VIEWS.settings = async () => {
     h('div', {}, h('label', { for: 'r-kind' }, 'Kind'), h('select', { id: 'r-kind' }, ['qbank', 'full-length', 'content', 'video', 'other'].map(k => h('option', {}, k)))),
     h('div', {}, h('label', { for: 'r-pri' }, 'Priority'), h('select', { id: 'r-pri' }, [1, 2, 3].map(n => h('option', { value: n, selected: n === 2 }, n)))),
     h('div', { style: { alignSelf: 'end' } }, h('button', { class: 'primary' }, 'Add resource')));
+  const group = (id, title, hint, ...cards) => h('details', { class: 'set-group', open: localStorage.getItem('set-' + id) === '1', ontoggle: e => { try { localStorage.setItem('set-' + id, e.target.open ? '1' : '0'); } catch {} } },
+    h('summary', {}, h('b', {}, title), h('span', { class: 'muted small' }, hint)), h('div', { class: 'grid' }, ...cards));
   return page('Settings', null, null, h('div', { class: 'grid' },
     h('div', { class: 'card c6' }, h('h2', {}, 'Profile'), h('div', { class: 'form' }, field('name', 'Name'), field('exam_date', 'Exam date', 'date'), field('target_score', 'Target score', 'number', { min: 472, max: 528 }), field('daily_hours', 'Study hours / day', 'number', { min: 0, max: 16, step: 0.5 })),
       h('label', {}, 'Rest days'), h('div', { class: 'chips' }, 'Sun Mon Tue Wed Thu Fri Sat'.split(' ').map((d, i) => h('span', { class: 'chip' + (days.has(i) ? ' on' : ''), role: 'button', tabindex: 0, onclick: e => { days.has(i) ? days.delete(i) : days.add(i); e.target.classList.toggle('on'); } }, d))),
@@ -1272,25 +1275,16 @@ VIEWS.settings = async () => {
       h('label', {}, 'Coach image (PNG/JPG, under 2 MB)'), h('input', { type: 'file', accept: 'image/png,image/jpeg', onchange: e => { const f = e.target.files[0]; if (!f) return; if (f.size > 2_000_000) return toast('Image too large');
         const r = new FileReader(); r.onload = () => save({ coach_image: r.result }); r.readAsDataURL(f); } }),
       h('button', { style: { marginTop: '10px' }, onclick: () => save({ coach_name: val('s-coach_name') }) }, 'Save coach name')),
-    h('div', { class: 'card c12' }, h('h2', {}, 'Resources', info('resources')), resForm,
+  ),
+    group('resources', 'Resources', 'Qbanks, books, expiry dates',     h('div', { class: 'card c12' }, h('h2', {}, 'Resources', info('resources')), resForm,
       res.length ? h('table', { style: { marginTop: '12px' } }, res.map(r => h('tr', {}, h('td', {}, `${r.provider} · ${r.name}`), h('td', {}, `${r.completed_items}/${r.total_items}`), h('td', {}, r.expires_on || '—'),
-        h('td', {}, h('button', { class: 'ghost', onclick: async () => { if (confirm(`Delete ${r.provider} ${r.name}?`)) { await api('/resources/' + r.id, { method: 'DELETE' }); go('settings'); } } }, 'Delete'))))) : null),
-    importDataCard(),
-    importCard(),
-    trackerCard(),
-    h('div', { class: 'card c6' }, h('h2', {}, 'Browser extension'), extensionInfo()),
-    h('div', { class: 'card c6' }, h('h2', {}, 'Updates'), updateInfo()),
-    aiCard(ai),
-    gcalCard(gcal),
-    notifCard(notif, notifPv),
-    discordCard(discord),
+        h('td', {}, h('button', { class: 'ghost', onclick: async () => { if (confirm(`Delete ${r.provider} ${r.name}?`)) { await api('/resources/' + r.id, { method: 'DELETE' }); go('settings'); } } }, 'Delete'))))) : null)),
+    group('import', 'Import', 'Plan file, question tracker, Anki exports', importDataCard(), importCard(), trackerCard()),
+    group('connect', 'Connections', 'Extension, Claude login, calendar, reminders, Discord', h('div', { class: 'card c6' }, h('h2', {}, 'Browser extension'), extensionInfo()), aiCard(ai), gcalCard(gcal), notifCard(notif, notifPv), discordCard(discord)),
+    group('data', 'Backups and updates', 'Daily backup, export, app updates', h('div', { class: 'card c6' }, h('h2', {}, 'Updates'), updateInfo()),
     h('div', { class: 'card c6' }, h('h2', {}, 'Data'), h('p', { class: 'muted' }, 'A backup is made automatically once a day at launch (last 20 kept).'),
       h('div', { class: 'row' }, h('button', { onclick: async () => { const r = await api('/backup', { method: 'POST' }); toast('Backup: ' + r.file); } }, 'Back up now'),
-        h('button', { onclick: async () => { const j = await api('/export'); const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' })), download: `mcat-ascend-export-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); } }, 'Export JSON'))),
-    h('div', { class: 'card c12' }, h('h2', {}, 'Integrations'), h('table', {},
-      [['Anki (AnkiConnect)', 'Built: new reviews only after the first full sync (Full resync on demand), add cards', '#anki'], ['Anki files (.apkg, .colpkg, text export)', 'Built: drop them anywhere (see Import data above)', null], ['Obsidian vault', 'Built: index, search, read; new notes only', '#obsidian'],
-        ['Chrome extension', 'Built: side panel adds Anki cards, logs questions, asks the tutor (see Browser extension above)', null], ['Google Calendar', 'Built (needs Claude signed in with the Google Calendar connector; see the card above)', null], ['Discord notifications (webhook)', 'Built: one-way messages to a channel you choose (card above)', null], ['Discord bot and slash commands', 'Not built', null], ['App updates', 'Built: checks GitHub on every launch, downloads and verifies, applies on restart', null]]
-        .map(([n, s, l]) => h('tr', {}, h('td', {}, n), h('td', { class: s.startsWith('Built') ? 'good' : s.startsWith('Early') ? 'warn' : 'muted' }, s), h('td', {}, l ? h('a', { href: l }, 'Open') : '')))))));
+        h('button', { onclick: async () => { const j = await api('/export'); const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' })), download: `mcat-ascend-export-${new Date().toISOString().slice(0, 10)}.json` }); a.click(); } }, 'Export JSON')))));
 };
 
 function extensionInfo() {
@@ -1607,6 +1601,7 @@ function applyTheme() {
 
 // ---------- guided session ----------
 const SESS = { i: 0, timer: null, left: 0, mute: false, started: null };
+window.SESS = SESS; // exposed for e2e
 const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
 // Where each session stage sends you. Coming back to #session resumes the same step and remaining time.
 const STAGE_LINKS = {
@@ -1617,54 +1612,98 @@ const STAGE_LINKS = {
   reflect: [['reports', 'Reports']],
   start: [['plan', 'Plan Re-optimizer']],
 };
+const confetti = (x, y) => {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cols = ['#5b8def', '#3ecf8e', '#f5a623', '#e85d75', '#a78bfa'];
+  for (let i = 0; i < 36; i++) {
+    const p = h('i', { class: 'confetti' }); const a = Math.random() * Math.PI * 2, d = 60 + Math.random() * 120;
+    p.style.cssText = `left:${x}px;top:${y}px;background:${cols[i % 5]};--dx:${Math.cos(a) * d}px;--dy:${Math.sin(a) * d - 60}px;--r:${Math.random() * 720}deg`;
+    document.body.append(p); setTimeout(() => p.remove(), 1100);
+  }
+};
+const sessOrder = (date, steps) => {
+  let o = []; try { o = JSON.parse(localStorage.getItem('sess-order-' + date) || '[]'); } catch {}
+  const pos = k => { const i = o.indexOf(k); return i < 0 ? 1e6 : i; };
+  return steps.map((x, i) => [x, i]).sort((p, q) => (pos(p[0].key) - pos(q[0].key)) || (p[1] - q[1])).map(p => p[0]);
+};
+const saveOrder = (date, steps) => { try { localStorage.setItem('sess-order-' + date, JSON.stringify(steps.map(x => x.key))); } catch {} };
+const setFocus = on => document.body.classList.toggle('focus-mode', on);
 VIEWS.session = async () => {
   const s = await api('/session/today');
-  clearInterval(SESS.timer); SESS.timer = null;
+  clearInterval(SESS.timer); SESS.timer = null; setFocus(false);
   const checklist = await checklistBlock();
   if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Import a plan in Plan Re-optimizer.', ...checklist);
-  if (SESS.date !== s.date) { SESS.date = s.date; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
+  s.steps = sessOrder(s.date, s.steps);
+  if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
+  if (SESS.key) { const k = s.steps.findIndex(x => x.key === SESS.key); if (k >= 0) SESS.i = k; }
   SESS.i = Math.min(SESS.i, s.steps.length - 1);
   const wrap = h('div', {});
+  const R = 54, C = 2 * Math.PI * R;
+  const finish = async (st, ev) => {
+    if (st.source === 'plan' && st.ref_id) await api('/plan/item/' + st.ref_id, { method: 'PUT', body: { done: true } });
+    if (st.source === 'mission' && st.ref_id) await api('/mission/task/' + st.ref_id, { method: 'PUT', body: { done: true } });
+    if (SESS.started && st.key === SESS.key && st.source !== 'break') await api('/sessions', { method: 'POST', body: { started_at: SESS.started, ended_at: new Date().toISOString(), kind: 'focus', planned_minutes: st.minutes, interruptions: 0, completed: true, task: st.title } }).catch(() => {});
+    if (st.key === SESS.key) SESS.started = null;
+    st.done = true;
+    const r = ev?.target?.getBoundingClientRect?.(); confetti(r ? r.left + r.width / 2 : innerWidth / 2, r ? r.top : innerHeight / 2);
+  };
   const render = () => {
-    clearInterval(SESS.timer); SESS.timer = null;
-    const st = s.steps[SESS.i]; if (SESS.key !== st.key) { SESS.key = st.key; SESS.left = st.minutes * 60; }
-    const clock = h('div', { class: 'big', 'data-testid': 'session-clock' }, fmtClock(SESS.left));
-    const startBtn = h('button', { onclick: () => {
-      if (SESS.timer) { clearInterval(SESS.timer); SESS.timer = null; startBtn.textContent = 'Resume'; return; }
-      SESS.started ||= new Date().toISOString();
-      SESS.timer = setInterval(() => { SESS.left--; clock.textContent = fmtClock(Math.max(0, SESS.left)); if (SESS.left <= 0) { clearInterval(SESS.timer); SESS.timer = null; speak('Time. Mark it done when you finish.'); toast('Time is up'); } }, 1000);
+    clearInterval(SESS.timer); SESS.timer = null; setFocus(false);
+    const st = s.steps[SESS.i];
+    if (SESS.key !== st.key) { SESS.key = st.key; SESS.left = st.minutes * 60; SESS.total = st.minutes * 60; SESS.over = false; }
+    SESS.total ||= st.minutes * 60;
+    const arc = h('circle', { cx: 60, cy: 60, r: R, class: 'ring-fg' });
+    const ring = h('div', { class: 'ring' });
+    ring.innerHTML = `<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${R}" class="ring-bg"/></svg>`;
+    const svg = ring.firstChild; const fg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    Object.entries({ cx: 60, cy: 60, r: R, class: 'ring-fg' }).forEach(([k, v]) => fg.setAttribute(k, v)); svg.append(fg);
+    const clock = h('div', { class: 'ring-clock', 'data-testid': 'session-clock' }, fmtClock(SESS.left)); ring.append(clock);
+    const paint = () => { const f = Math.min(1, 1 - SESS.left / SESS.total); fg.style.strokeDasharray = C; fg.style.strokeDashoffset = C * (1 - f); clock.textContent = fmtClock(SESS.left); };
+    paint();
+    const mins = h('input', { type: 'number', min: 1, max: 240, value: Math.round(SESS.total / 60), class: 'mins', 'aria-label': 'Minutes', 'data-testid': 'session-minutes',
+      onchange: e => { const m = Math.max(1, +e.target.value || 1); SESS.total = SESS.left = m * 60; SESS.over = false; paint(); choices.hidden = true; } });
+    const choices = h('div', { class: 'row choices', hidden: !SESS.over, 'data-testid': 'session-choices' },
+      h('button', { class: 'primary', onclick: async e => { try { await finish(st, e); next(); } catch (er) { fail(er); } } }, '✓ Finished'),
+      h('button', { onclick: () => { SESS.over = false; SESS.total = SESS.left = Math.max(1, +mins.value || 5) * 60; render(); startBtn.click(); } }, 'Keep working'),
+      h('button', { 'data-testid': 'session-later', onclick: () => { const [x] = s.steps.splice(SESS.i, 1); s.steps.push(x); saveOrder(s.date, s.steps); SESS.key = null; render(); toast('Moved to the bottom'); } }, 'Move on, come back later'));
+    const startBtn = h('button', { class: 'primary big-btn', 'data-testid': 'session-start', onclick: () => {
+      if (SESS.timer) { clearInterval(SESS.timer); SESS.timer = null; startBtn.textContent = 'Resume'; setFocus(false); return; }
+      if (SESS.left <= 0) SESS.left = SESS.total;
+      SESS.started ||= new Date().toISOString(); choices.hidden = true; setFocus(true);
+      SESS.timer = setInterval(() => { SESS.left--; paint(); if (SESS.left <= 0) { clearInterval(SESS.timer); SESS.timer = null; SESS.over = true; setFocus(false); startBtn.textContent = 'Start'; choices.hidden = false; speak('Time. Finished, keep going, or move on?'); } }, 1000);
       startBtn.textContent = 'Pause';
-    } }, 'Start timer');
-    const markDone = async () => {
-      try {
-        if (st.source === 'plan' && st.ref_id) await api('/plan/item/' + st.ref_id, { method: 'PUT', body: { done: true } });
-        if (st.source === 'mission' && st.ref_id) await api('/mission/task/' + st.ref_id, { method: 'PUT', body: { done: true } });
-        if (SESS.started && st.source !== 'break') await api('/sessions', { method: 'POST', body: { started_at: SESS.started, ended_at: new Date().toISOString(), kind: 'focus', planned_minutes: st.minutes, interruptions: 0, completed: true, task: st.title } }).catch(() => {});
-        SESS.started = null; st.done = true;
-        if (SESS.i < s.steps.length - 1) SESS.i++;
-        render(); speak(s.steps[SESS.i].script);
-      } catch (e) { fail(e); }
-    };
+    } }, SESS.left < SESS.total && SESS.left > 0 ? 'Resume' : 'Start');
+    const next = () => { const k = s.steps.findIndex((x, j) => j > SESS.i && !x.done); SESS.i = k >= 0 ? k : Math.max(0, s.steps.findIndex(x => !x.done)); render(); };
+    const links = (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]);
     const doneCount = s.steps.filter(x => x.done).length;
+    let drag = null;
+    const list = h('div', { class: 'sess-list', 'data-testid': 'session-list' }, s.steps.map((x, k) => {
+      const row = h('div', { class: 'sess-row' + (k === SESS.i ? ' active' : '') + (x.done ? ' done' : ''), draggable: 'true',
+        ondragstart: () => { drag = k; row.classList.add('dragging'); }, ondragend: () => row.classList.remove('dragging'),
+        ondragover: e => e.preventDefault(),
+        ondrop: e => { e.preventDefault(); if (drag == null || drag === k) return; const cur = s.steps[SESS.i]; const [m] = s.steps.splice(drag, 1); s.steps.splice(k, 0, m); SESS.i = s.steps.indexOf(cur); saveOrder(s.date, s.steps); render(); } },
+        h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
+        h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title),
+        h('span', { class: 'muted' }, `${x.minutes}m`),
+        h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '☰'));
+      return row;
+    }));
     wrap.replaceChildren(
-      h('p', { class: 'sub' }, `Step ${SESS.i + 1} of ${s.steps.length} · ${doneCount} done · ${s.total_minutes} min planned`),
-      h('div', { class: 'card', 'data-testid': 'session-step' },
-        h('p', { class: 'muted' }, s.stage_labels?.[st.stage] || st.stage, st.rollover ? ' · carried over' : ''),
-        h('h2', {}, st.done ? '✓ ' : '', st.title),
-        h('p', {}, st.script), st.reason ? h('p', { class: 'muted' }, st.reason) : null,
-        clock,
-        (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]).length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted' }, 'Open:'),
-          ...STAGE_LINKS[st.stage].filter(([v]) => VIEWS[v]).map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
-        h('div', { class: 'row' }, startBtn,
-          h('button', { onclick: () => speak(st.script) }, '🔊 Read aloud'),
-          h('button', { onclick: () => { SESS.mute = !SESS.mute; if (SESS.mute) try { speechSynthesis.cancel(); } catch {} ; toast(SESS.mute ? 'Voice off' : 'Voice on'); } }, SESS.mute ? 'Unmute' : 'Mute'),
-          h('button', { class: 'primary', 'data-testid': 'session-done', onclick: markDone }, st.done ? 'Next' : 'Done')),
-        st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 4, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved yet; paste into your notes.)' }) : null,
-        h('div', { class: 'row' },
-          h('button', { disabled: SESS.i === 0, onclick: () => { SESS.i--; render(); } }, '← Back'),
-          h('button', { disabled: SESS.i === s.steps.length - 1, onclick: () => { SESS.i++; render(); } }, 'Skip →'))),
-      h('ol', {}, s.steps.map((x, k) => h('li', { class: k === SESS.i ? 'active' : '', style: { opacity: x.done ? .5 : 1 } }, `${x.title} · ${x.minutes} min`))));
+      h('div', { class: 'card focus-card focus-keep', 'data-testid': 'session-step' },
+        ring,
+        h('div', { class: 'focus-body' },
+          h('p', { class: 'muted small' }, `Step ${SESS.i + 1} of ${s.steps.length} · ${doneCount} done · `, s.stage_labels?.[st.stage] || st.stage, st.rollover ? ' · carried over' : ''),
+          h('h2', {}, st.done ? '✓ ' : '', st.title),
+          h('p', { class: 'script' }, st.script),
+          h('div', { class: 'row' }, startBtn, h('label', { class: 'muted small' }, mins, ' min'),
+            h('button', { class: 'ghost', 'data-testid': 'session-done', onclick: async e => { try { if (!st.done) await finish(st, e); next(); } catch (er) { fail(er); } } }, st.done ? 'Next' : 'Done'),
+            h('button', { class: 'ghost', disabled: SESS.i === s.steps.length - 1, onclick: () => { SESS.i++; render(); } }, 'Skip →'),
+            h('button', { class: 'ghost', title: 'Read aloud', onclick: () => speak(st.script) }, '🔊')),
+          choices,
+          links.length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted small' }, 'Open:'), ...links.map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
+          st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 3, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved; paste into your notes.)' }) : null)),
+      h('div', { class: 'card' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`), list));
   };
   render();
-  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Sit down, press Start, follow the voice.`, wrap, ...checklist);
+  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Set the time, press Start, stay on the task.`, wrap, ...checklist);
 };

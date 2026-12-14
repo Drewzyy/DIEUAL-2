@@ -78,8 +78,28 @@ try {
     if (await page.locator('main h2').first().innerText() !== label) throw new Error('returning to session lost the current step');
   });
 
+  await step('session ring timer, focus mode, move-on reorder, check-off confetti', async () => {
+    await page.goto(base + '/#session'); await page.waitForSelector('[data-testid=session-step] .ring');
+    await page.fill('[data-testid=session-minutes]', '1'); await page.dispatchEvent('[data-testid=session-minutes]', 'change');
+    await page.click('[data-testid=session-start]');
+    if (!(await page.evaluate(() => document.body.classList.contains('focus-mode')))) throw new Error('focus mode did not start');
+    await page.screenshot({ path: `${shots}/01c-session-focus.png` });
+    await page.evaluate(() => { SESS.left = 1; });
+    await page.waitForSelector('[data-testid=session-choices]:not([hidden])', { timeout: 5000 });
+    if (await page.evaluate(() => document.body.classList.contains('focus-mode'))) throw new Error('focus mode did not clear at time up');
+    const title = (await page.locator('[data-testid=session-step] h2').innerText()).replace('✓ ', '');
+    await page.click('[data-testid=session-later]');
+    const last = await page.locator('[data-testid=session-list] .sess-row .linkish').last().innerText();
+    if (last !== title) throw new Error(`move on did not send "${title}" to the bottom (got "${last}")`);
+    await page.reload(); await page.waitForSelector('[data-testid=session-list]');
+    if (await page.locator('[data-testid=session-list] .sess-row .linkish').last().innerText() !== title) throw new Error('order not kept after reload');
+    const box = page.locator('[data-testid=session-list] .sess-row:not(.done) input[type=checkbox]').first();
+    await box.check(); await page.waitForSelector('.confetti');
+    await page.screenshot({ path: `${shots}/01d-session-list.png` });
+  });
+
   await step('settings: profile, rest days, resource', async () => {
-    await nav(page, 'Settings');
+    await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); });
     await page.fill('#s-name', 'Andrew'); await page.fill('#s-exam_date', '2027-04-24');
     await page.fill('#s-target_score', '520'); await page.fill('#s-daily_hours', '5');
     await page.click('text=Save profile');
@@ -126,7 +146,7 @@ try {
   });
 
   await step('import plan file: checklist, coach mood, schedule', async () => {
-    await nav(page, 'Settings');
+    await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); });
     await page.setInputFiles('input[type=file][accept^=".html"]', path.resolve('tests/fixtures/command-center.html'));
     await page.click('button:has-text("Import"):not(:has-text("plan"))');
     await page.waitForSelector('text=Import report');
@@ -143,7 +163,7 @@ try {
   });
 
   await step('import question tracker xlsx from Settings', async () => {
-    await nav(page, 'Settings');
+    await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); });
     await page.setInputFiles('input[type=file][accept^=".xlsx"]', path.resolve('tests/fixtures/q-tracker.xlsx'));
     await page.locator('.card:has-text("Import your question tracker") button:has-text("Import")').click();
     await page.waitForSelector('text=6 graded questions read');
@@ -156,7 +176,7 @@ try {
     const soon = new Date(Date.now() + 10 * 86400000), M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const html = fs.readFileSync('tests/fixtures/command-center.html', 'utf8').replace('Jan 2, 2027', `${M[soon.getMonth()]} ${soon.getDate()}, ${soon.getFullYear()}`);
     const f = path.join(dataDir, 'cc-soon.html'); fs.writeFileSync(f, html);
-    await nav(page, 'Settings');
+    await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); });
     await page.setInputFiles('input[type=file][accept^=".html"]', f);
     await page.click('button:has-text("Import"):not(:has-text("plan"))');
     await page.waitForSelector('text=Your arsenal:');
@@ -201,7 +221,7 @@ try {
   });
 
   await step('dark mode applies and persists', async () => {
-    await nav(page, 'Settings'); await page.click('.chip:has-text("dark")');
+    await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); }); await page.click('.chip:has-text("dark")');
     await page.waitForTimeout(300); await page.reload(); await page.waitForSelector('text=Latest full-length').catch(() => {});
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
     await nav(page, 'Dashboard'); await page.waitForSelector('text=Latest full-length');
