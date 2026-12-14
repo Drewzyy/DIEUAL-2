@@ -161,6 +161,13 @@ try {
     await page.waitForSelector('.coach-dock .coach-name:has-text("Turtle")');
     await page.waitForSelector('.coach-img');
     await page.screenshot({ path: `${shots}/08-checklist.png`, fullPage: true });
+    { // toggling a checklist box must not jump the page to the top
+      const box = page.locator('main input[type=checkbox]').last();
+      await box.scrollIntoViewIfNeeded(); await page.evaluate(() => window.scrollBy(0, 40));
+      const before = await page.evaluate(() => window.scrollY);
+      if (before > 50) { await box.click(); await page.waitForTimeout(600); const after = await page.evaluate(() => window.scrollY);
+        assert.ok(Math.abs(after - before) < 30, `scroll jumped ${before} -> ${after}`); await box.click(); await page.waitForTimeout(400); }
+    }
     await nav(page, 'Daily Schedule');
     await page.waitForSelector('main h1:has-text("Daily Schedule")');
   });

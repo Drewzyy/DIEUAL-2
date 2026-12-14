@@ -485,9 +485,10 @@ async function sendTutor(q, ctx) {
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const ev = buf.slice(0, i); buf = buf.slice(i + 2);
         const type = /^event: (\w+)/m.exec(ev)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(ev)?.[1] || 'null');
-        if (type === 'text') { if (first == null) first = performance.now() - t0; text += data; out.textContent = text.replace(/```action[\s\S]*$/, '').trimEnd(); msgs.scrollTop = msgs.scrollHeight; }
+        if (type === 'text') { if (first == null) first = performance.now() - t0; text += data; out.textContent = text.replace(/```action[\s\S]*?```/g, '').replace(/```action[\s\S]*$/, '').trimEnd(); msgs.scrollTop = msgs.scrollHeight; }
         if (type === 'error') throw new Error(data.error);
         if (type === 'action') msgs.append(actionCard(data));
+        if (type === 'done' && typeof data.text === 'string') { text = data.text; out.textContent = text; }
         if (type === 'done') meta.replaceChildren(`${data.offline ? 'offline' : data.model}${first ? ` · first text ${Math.round(first)} ms` : ''}`,
           data.teaching ? h('span', { class: 'tag', title: 'Socratic teaching: you attempt first, at most 2 hints, then the answer with the reason and one retrieval question' }, { ask: 'Socratic: your turn to try', hint1: 'Socratic: hint 1 of 2', hint2: 'Socratic: hint 2 of 2', final: 'Answer, reason, retrieval question' }[data.teaching.stage]) : null,
           data.method ? h('span', { class: 'tag', 'data-method': data.method, title: 'The tutor explained this one with a method chosen in rotation and remembered it. Analytics → What works for you compares them after enough of your own data.' }, `Method: ${({ analogy: 'analogy', worked_example: 'worked example', diagram: 'diagram description', mnemonic: 'mnemonic' })[data.method]}`) : null,

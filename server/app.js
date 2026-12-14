@@ -350,9 +350,9 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const send = (ev, d) => res.write(`event: ${ev}\ndata: ${JSON.stringify(d)}\n\n`);
     try {
       const r = await askTutor({ db, vaultDir, question: body.question, ctx: body.context || {}, history: body.history || [], runClaude: ai.run, signal: ac.signal,
-        toolEnv: body.tools === false ? null : { db, vaultDir, ankiClient }, onAction: a => send('action', a),
+        toolEnv: body.tools === false || body.context?.no_store ? null : { db, vaultDir, ankiClient }, onAction: a => send('action', a),
         onText: t => send('text', t) });
-      send('done', { model: r.model, tier: r.tier, citations: r.citations, firstTokenMs: r.firstTokenMs, offline: !!r.offline, teaching: r.teaching || null, method: r.method || null });
+      send('done', { text: r.text, model: r.model, tier: r.tier, citations: r.citations, firstTokenMs: r.firstTokenMs, offline: !!r.offline, teaching: r.teaching || null, method: r.method || null });
     } catch (e) { send('error', { error: e.message }); }
     res.end();
   }

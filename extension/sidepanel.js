@@ -283,7 +283,7 @@ async function logQuestion() {
 }
 // Streams one tutor reply. onText gets the text so far. Throws on server/stream errors.
 async function streamTutor(question, ctx, onText, onAction) {
-  const r = await fetch(base() + '/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': cfg.key }, body: JSON.stringify({ question, context: ctx }) });
+  const r = await fetch(base() + '/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': cfg.key }, body: JSON.stringify({ question, context: ctx, ...(ctx?.no_store ? { tools: false } : {}) }) });
   if (!r.ok) throw new Error((await r.json()).error);
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', citations = null;
   for (;;) {
@@ -292,10 +292,10 @@ async function streamTutor(question, ctx, onText, onAction) {
     while ((i = buf.indexOf('\n\n')) >= 0) {
       const ev = buf.slice(0, i); buf = buf.slice(i + 2);
       const type = /^event: (\w+)/m.exec(ev)?.[1], data = JSON.parse(/^data: (.*)$/m.exec(ev)?.[1] || 'null');
-      if (type === 'text') { text += data; onText?.(text.replace(/```action[\s\S]*$/, '').trimEnd()); }
+      if (type === 'text') { text += data; onText?.(text.replace(/```action[\s\S]*?```/g, '').replace(/```action[\s\S]*$/, '').trimEnd()); }
       if (type === 'action') onAction?.(data);
       if (type === 'error') throw new Error(data.error);
-      if (type === 'done' && data.citations?.length) citations = data.citations;
+      if (type === 'done') { if (typeof data.text === 'string') { text = data.text; onText?.(text); } if (data.citations?.length) citations = data.citations; }
     }
   }
   return { text, citations };
