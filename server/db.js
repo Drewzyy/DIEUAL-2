@@ -454,6 +454,14 @@ export const MIGRATIONS = [
   ALTER TABLE missed_review ADD COLUMN mindset TEXT;
   ALTER TABLE missed_review ADD COLUMN guessed INTEGER;
   `,
+  // 15: current card state from the Anki add-on (queue, interval, reps, lapses, days until due)
+  `
+  ALTER TABLE anki_live ADD COLUMN queue INTEGER;
+  ALTER TABLE anki_live ADD COLUMN ivl INTEGER;
+  ALTER TABLE anki_live ADD COLUMN reps INTEGER;
+  ALTER TABLE anki_live ADD COLUMN lapses INTEGER;
+  ALTER TABLE anki_live ADD COLUMN due_days INTEGER;
+  `,
 ];
 
 export function openDb(file) {

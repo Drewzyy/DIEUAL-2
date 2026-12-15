@@ -726,7 +726,8 @@ VIEWS.anki = async () => {
         : h('div', {}, live.studying_now ? h('p', {}, h('b', { class: 'good' }, 'In a review session: '), live.studying_now.deck || 'unknown deck', live.studying_now.tags.length ? h('span', { class: 'muted' }, ' · ' + live.studying_now.tags.slice(0, 4).join(' ')) : null)
             : h('p', { class: 'muted' }, `Not reviewing right now. Last event ${new Date(live.last_event_at).toLocaleString()}.`),
           h('p', {}, `Last 24 h from the add-on: ${live.last_24h.answered} answered, ${live.last_24h.again} Again, ${live.last_24h.minutes} min.`),
-          live.last_24h.decks.length ? h('table', {}, live.last_24h.decks.map(d => h('tr', {}, h('td', {}, d.deck || '—'), h('td', {}, d.n), h('td', { class: 'muted' }, `${d.again} again`)))) : null)),
+          live.last_24h.decks.length ? h('table', {}, live.last_24h.decks.map(d => h('tr', {}, h('td', {}, d.deck || '—'), h('td', {}, d.n), h('td', { class: 'muted' }, `${d.again} again`)))) : null,
+          ankiSnap(live))),
       h('div', { class: 'card c12' }, h('h2', {}, `Working on now (${prog.working_count})`),
         h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Cards reviewed in the last 7 days or sitting in learning/relearning, as of the last sync.'),
         prog.working_on.length ? h('table', {}, h('tr', {}, ['Card', 'Chapter', 'Stage', 'Reviews 7d', 'Lapses', 'Last'].map(x => h('th', {}, x))),
@@ -736,6 +737,21 @@ VIEWS.anki = async () => {
         chTable(prog.tag_chapters) || h('div', { class: 'empty' }, 'No hierarchical tags found on synced cards.')),
       h('div', { class: 'card c12' }, h('h2', {}, 'Decks'), chTable(prog.deck_chapters) || h('div', { class: 'empty' }, 'No synced cards yet.'))));
 };
+
+function ankiSnap(live) {
+  const sn = live.snapshot;
+  if (!sn) return h('p', { class: 'muted', style: { fontSize: '12px' } }, 'No deck snapshot yet. Reinstall the add-on from the latest release (version 0.2.0 or newer) to send deck counts.');
+  const t = sn.totals || {}, td = sn.today || {};
+  const decks = (sn.decks || []).filter(d => d.new || d.learn || d.review).sort((a, b) => (b.review + b.learn + b.new) - (a.review + a.learn + a.new));
+  return h('div', { style: { marginTop: '12px' } },
+    h('p', { class: live.snapshot_fresh ? 'muted' : 'warn', style: { fontSize: '12px' } }, `Deck snapshot from Anki ${new Date(sn.at).toLocaleString()}${live.snapshot_fresh ? '' : ' (old: Anki is probably closed)'}.`),
+    live.snapshot_fresh && sn.current_deck ? h('p', {}, h('b', {}, 'Current deck: '), sn.current_deck.name) : null,
+    h('p', {}, `Today in Anki: ${td.studied ?? 0} cards, ${Math.round((td.seconds ?? 0) / 60)} min, ${td.again ?? 0} Again.`),
+    h('div', { class: 'grid' }, ...[['Due today', t.due_today], ['New', t.new], ['Learning', t.learning], ['Young', t.young], ['Mature', t.mature], ['Suspended', t.suspended]]
+      .map(([l, v]) => h('div', { class: 'card c2', style: { gridColumn: 'span 2' } }, h('div', { class: 'muted' }, l), h('div', { class: 'stat' }, v ?? 0)))),
+    decks.length ? h('table', {}, h('tr', {}, ['Deck', 'New', 'Learning', 'Due'].map(x => h('th', {}, x))),
+      decks.slice(0, 40).map(d => h('tr', {}, h('td', {}, d.name), h('td', {}, d.new), h('td', {}, d.learn), h('td', {}, d.review)))) : h('div', { class: 'empty' }, 'Nothing due in any deck.'));
+}
 
 // ---------- Curriculum ----------
 VIEWS.curriculum = async () => {

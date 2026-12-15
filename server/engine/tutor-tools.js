@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { tx } from '../db.js';
 import * as S from './services.js';
 import { getMission, generateMission, setTaskDone } from './missions.js';
-import { syncAnki, addCard, ankiSummary } from './anki.js';
+import { syncAnki, addCard, ankiSummary, ankiSnapshotForTutor } from './anki.js';
 import { searchVault, readNote, writeNewNote } from './vault.js';
 import { planToday, setItemDone, itemUid } from './plan.js';
 import { buildSession } from './session.js';
@@ -77,7 +77,7 @@ export const TOOLS = {
   plan_today: { kind: 'read', desc: "Today's plan items with ids.", run: e => planToday(e.db, e.vaultDir) },
   missed_queue: { kind: 'read', desc: 'Missed questions waiting for review (ids, source, concept).', run: e => S.listMissed(e.db, { archived: false }) },
   resources: { kind: 'read', desc: 'Qbanks and books with progress.', run: e => S.listResources(e.db) },
-  anki_summary: { kind: 'read', desc: 'Anki counts from the last sync.', run: e => ankiSummary(e.db) },
+  anki_summary: { kind: 'read', desc: 'Anki counts from the last sync, plus live_snapshot from the add-on (current deck, per-deck due, totals, today).', run: e => ({ ...ankiSummary(e.db), live_snapshot: ankiSnapshotForTutor(e.db) }) },
   vault_search: { kind: 'read', desc: 'Search vault notes. args: {q}', run: (e, a) => searchVault(e.db, str(a.q, 'q', 200), 8) },
   vault_read: { kind: 'read', desc: 'Read one vault note. args: {path}', run: (e, a) => readNote(e.vaultDir, str(a.path, 'path', 400)) },
   plan_range: { kind: 'read', clip: 12000, desc: 'Plan items across dates with ids, done flag, status. args: {from?, to? (YYYY-MM-DD), q? (label text), undone_only?}',
@@ -134,7 +134,7 @@ export const TOOL_PROMPT = `TOOLS. You can read and change the student's app dat
 \`\`\`action
 {"tool":"name","args":{...}}
 \`\`\`
-Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item); for plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
+Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item); for plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
 ${''}Available tools:\n`;
 
 const ACTION_RE = /```action\s*\n?([\s\S]*?)```\s*$/;

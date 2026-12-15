@@ -173,7 +173,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('GET', '/api/motivation', () => motivation(db));
   on('GET', '/api/anki', () => ankiSummary(db));
   // Events from the MCAT Ascend Anki add-on (anki-addon/). Read-only mirror of what is on screen; never touches scheduling.
-  on('POST', '/api/anki/live', ({ body }) => recordAnkiLive(db, body || {}));
+  on('POST', '/api/anki/live', ({ body }) => { const r = recordAnkiLive(db, body || {}); if (r.pull) syncAnki(db, ankiClient).catch(() => {}); return r; });
   on('GET', '/api/anki/live', () => ankiLive(db));
   on('GET', '/api/anki/progress', () => ankiProgress(db));
   on('GET', '/api/anki/decks', async () => ankiDecks(db, ankiClient));

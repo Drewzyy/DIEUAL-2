@@ -232,28 +232,65 @@ export function ankiSummary(db, now = new Date()) {
 
 export const stripHtml = s => String(s || '').replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
-const LIVE_EVENTS = new Set(['shown', 'answered', 'closed']);
-/** Stores one event from the Anki add-on. Only ids, deck, tags, ease and time; card text is never accepted. */
+const LIVE_EVENTS = new Set(['shown', 'answered', 'closed', 'snapshot', 'sync_done']);
+const SNAPSHOT_FRESH_MIN = 15;
+const nn = v => (v != null && v !== '' && typeof v !== 'object' && Number.isInteger(+v) && +v >= 0 ? Math.min(+v, 1e9) : 0);
+const sstr = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
+/** Whitelist-copy of an add-on snapshot: counts and names only, unknown keys (and any card text) dropped. */
+export function sanitizeSnapshot(p) {
+  p = p && typeof p === 'object' ? p : {};
+  const deck = d => (d && typeof d === 'object' ? { id: nn(d.id), name: sstr(d.name, 300) } : null);
+  const t = p.totals || {}, td = p.today || {};
+  return {
+    state: sstr(p.state, 40),
+    current_deck: deck(p.current_deck),
+    decks: (Array.isArray(p.decks) ? p.decks : []).slice(0, 400).map(d => ({ ...deck(d), new: nn(d?.new), learn: nn(d?.learn), review: nn(d?.review) })),
+    totals: Object.fromEntries(['cards', 'new', 'learning', 'young', 'mature', 'suspended', 'due_today'].map(k => [k, nn(t[k])])),
+    today: Object.fromEntries(['studied', 'seconds', 'again'].map(k => [k, nn(td[k])])),
+    anki_version: sstr(p.anki_version, 40),
+  };
+}
+
+/** Stores one event from the Anki add-on. Only ids, deck, tags, ease, time and card state; card text is never accepted. */
 export function recordAnkiLive(db, ev, now = new Date()) {
   const event = String(ev.event || '');
-  if (!LIVE_EVENTS.has(event)) { const e = new Error('event must be shown, answered or closed'); e.status = 400; throw e; }
+  if (!LIVE_EVENTS.has(event)) { const e = new Error('event must be shown, answered, closed, snapshot or sync_done'); e.status = 400; throw e; }
+  if (event === 'snapshot') { setMeta(db, 'anki_snapshot', JSON.stringify({ ...sanitizeSnapshot(ev), at: now.toISOString() })); return { ok: true }; }
+  if (event === 'sync_done') return { ok: true, pull: true };
   const int = v => (Number.isInteger(+v) && v !== '' && v != null ? +v : null);
   const ease = int(ev.ease);
   if (event === 'answered' && !(ease >= 1 && ease <= 4)) { const e = new Error('ease must be 1-4'); e.status = 400; throw e; }
   const tags = Array.isArray(ev.tags) ? ev.tags.map(String).join(' ') : String(ev.tags || '');
-  db.prepare('INSERT INTO anki_live(at,event,card_id,note_id,deck,tags,ease,time_ms) VALUES(?,?,?,?,?,?,?,?)')
-    .run(now.toISOString(), event, int(ev.card_id), int(ev.note_id), ev.deck ? String(ev.deck).slice(0, 300) : null, tags.slice(0, 1000), event === 'answered' ? ease : null, int(ev.time_ms));
+  const st = k => { const v = int(ev[k]); return v != null && v >= 0 && v < 1e9 ? v : null; };
+  const due = int(ev.due_days);
+  db.prepare('INSERT INTO anki_live(at,event,card_id,note_id,deck,tags,ease,time_ms,queue,ivl,reps,lapses,due_days) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(now.toISOString(), event, int(ev.card_id), int(ev.note_id), ev.deck ? String(ev.deck).slice(0, 300) : null, tags.slice(0, 1000), event === 'answered' ? ease : null, int(ev.time_ms),
+      int(ev.queue) != null && int(ev.queue) >= -3 && int(ev.queue) <= 4 ? int(ev.queue) : null, int(ev.ivl) != null && int(ev.ivl) > -1e9 && int(ev.ivl) < 1e9 ? int(ev.ivl) : null, st('reps'), st('lapses'),
+      due != null && Math.abs(due) < 1e6 ? due : null);
   db.prepare('DELETE FROM anki_live WHERE id <= (SELECT max(id) FROM anki_live) - 2000').run();
   return { ok: true };
 }
 
-/** What the add-on last reported: the card on screen now (if the last event is under 10 minutes old) and today's answers. */
+/** What the add-on last reported: the card on screen now (if the last event is under 10 minutes old), today's answers, and the latest collection snapshot. */
 export function ankiLive(db, now = new Date()) {
   const last = db.prepare('SELECT * FROM anki_live ORDER BY id DESC LIMIT 1').get() || null;
   const fresh = !!last && last.event !== 'closed' && now - new Date(last.at) < 10 * 60e3;
   const since = new Date(now - 24 * 3600e3).toISOString();
   const s = db.prepare("SELECT count(*) n, sum(ease=1) again, sum(time_ms) ms FROM anki_live WHERE event='answered' AND at>=?").get(since);
   const decks = db.prepare("SELECT deck, count(*) n, sum(ease=1) again FROM anki_live WHERE event='answered' AND at>=? GROUP BY deck ORDER BY n DESC LIMIT 10").all(since);
-  return { connected: !!last, last_event_at: last?.at || null, studying_now: fresh ? { deck: last.deck, card_id: last.card_id, tags: last.tags ? last.tags.split(' ') : [], event: last.event } : null,
-    last_24h: { answered: s.n || 0, again: s.again || 0, minutes: Math.round((s.ms || 0) / 60000), decks } };
+  const snap = getJson(db, 'anki_snapshot');
+  const age = snap?.at ? Math.max(0, (now - new Date(snap.at)) / 60e3) : null;
+  return { connected: !!last || !!snap, last_event_at: last?.at || null,
+    studying_now: fresh ? { deck: last.deck, card_id: last.card_id, tags: last.tags ? last.tags.split(' ') : [], event: last.event, queue: last.queue, ivl: last.ivl, reps: last.reps, lapses: last.lapses, due_days: last.due_days } : null,
+    last_24h: { answered: s.n || 0, again: s.again || 0, minutes: Math.round((s.ms || 0) / 60000), decks },
+    snapshot: snap || null, snapshot_age_min: age == null ? null : Math.round(age * 10) / 10, snapshot_fresh: age != null && age < SNAPSHOT_FRESH_MIN };
+}
+
+/** Compact Anki live state for the tutor: current deck, top 15 decks by due, totals, today. Null when no snapshot. */
+export function ankiSnapshotForTutor(db, now = new Date()) {
+  const l = ankiLive(db, now);
+  if (!l.snapshot) return null;
+  const { state, current_deck, decks, totals, today, anki_version } = l.snapshot;
+  return { fresh: l.snapshot_fresh, age_min: l.snapshot_age_min, state, current_deck, anki_version, totals, today,
+    decks_by_due: decks.map(d => ({ ...d, due: d.new + d.learn + d.review })).sort((a, b) => b.due - a.due).slice(0, 15) };
 }

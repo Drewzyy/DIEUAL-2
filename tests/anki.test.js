@@ -199,3 +199,40 @@ test('manual and reschedule revlog entries (types 4, 5) do not count as study', 
   ins.run(1, 1, now, 3, 1); ins.run(2, 1, now, 0, 4); ins.run(3, 1, now, 0, 5);
   assert.equal(ankiSummary(db).reviews_30d, 1);
 });
+
+test('Anki add-on snapshot: sanitized, staleness flag, sync_done pull, card state persisted', async () => {
+  const { recordAnkiLive, ankiLive, ankiSnapshotForTutor } = await import('../server/engine/anki.js');
+  const db = fresh(), now = new Date('2026-12-08T15:00:00Z');
+  const decks = Array.from({ length: 450 }, (_, i) => ({ id: i, name: 'D' + i, new: i, learn: 1, review: -5, question: 'secret' }));
+  assert.deepEqual(recordAnkiLive(db, { event: 'snapshot', state: 'review', current_deck: { id: 2, name: 'MCAT::Bio', front: 'x' }, decks, question: 'secret q',
+    totals: { cards: 100, new: -3, learning: 'x', young: 5, mature: 7, suspended: 1, due_today: 9, extra: 1 }, today: { studied: 4, seconds: 60, again: 1 }, anki_version: '24.11' }, now), { ok: true });
+  assert.equal(db.prepare('SELECT count(*) n FROM anki_live').get().n, 0);
+  let l = ankiLive(db, new Date(now.getTime() + 60e3));
+  assert.equal(l.connected, true); assert.equal(l.snapshot_fresh, true); assert.equal(l.snapshot.decks.length, 400);
+  assert.equal(l.snapshot.decks[3].review, 0); assert.equal(l.snapshot.totals.new, 0); assert.equal(l.snapshot.totals.learning, 0);
+  assert.ok(!('extra' in l.snapshot.totals)); assert.ok(!JSON.stringify(l.snapshot).includes('secret'));
+  assert.deepEqual(l.snapshot.current_deck, { id: 2, name: 'MCAT::Bio' });
+  assert.equal(ankiSnapshotForTutor(db, now).decks_by_due.length, 15);
+  l = ankiLive(db, new Date(now.getTime() + 20 * 60e3));
+  assert.equal(l.snapshot_fresh, false); assert.equal(l.snapshot_age_min, 20);
+  assert.equal(ankiLive(fresh()).snapshot, null);
+  assert.deepEqual(recordAnkiLive(db, { event: 'sync_done' }, now), { ok: true, pull: true });
+  assert.equal(db.prepare('SELECT count(*) n FROM anki_live').get().n, 0);
+  recordAnkiLive(db, { event: 'answered', card_id: 5, deck: 'D', ease: 3, queue: 2, ivl: 12, reps: 4, lapses: 1, due_days: -2 }, now);
+  recordAnkiLive(db, { event: 'shown', card_id: 6, queue: 'bad', ivl: null, lapses: -4 }, now);
+  const rows = db.prepare('SELECT queue,ivl,reps,lapses,due_days FROM anki_live ORDER BY id').all().map(r => ({ ...r }));
+  assert.deepEqual(rows, [{ queue: 2, ivl: 12, reps: 4, lapses: 1, due_days: -2 }, { queue: null, ivl: null, reps: null, lapses: null, due_days: null }]);
+});
+
+test('HTTP: POST /api/anki/live sync_done kicks a pull without awaiting', async () => {
+  const { client, st } = fakeAnki();
+  const app = createApp({ dataDir: tmp(), dbFile: ':memory:', vaultDir: tmp(), anki: client, claude: { run: async () => { throw new Error('x'); }, status: async () => ({}) } });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const r = await fetch(base + '/api/anki/live', { method: 'POST', headers: { 'x-ascend-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ event: 'sync_done' }) });
+    assert.deepEqual(await r.json(), { ok: true, pull: true });
+    for (let i = 0; i < 50 && !names(st).includes('findCards'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(names(st).includes('findCards'));
+  } finally { app.server.close(); }
+});
