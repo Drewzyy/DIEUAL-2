@@ -94,12 +94,12 @@
         <label class="field"><span>Seconds</span><input id="secs" type="number" min="0" placeholder="—"></label>
       </div>
       <label class="field"><span>My reasoning <i class="opt">optional, your own words</i></span><textarea id="reason" placeholder="Why you chose it, in the moment"></textarea></label>
-      <label class="field"><span>My reasoning gap <i class="opt">AI draft, edit freely</i></span><textarea id="gap" maxlength="400" placeholder="Where the reasoning slipped"></textarea></label>
-      <label class="field"><span>AAMC logic <i class="opt">AI draft, edit freely</i></span><textarea id="aamc" maxlength="400" placeholder="The reasoning the question is built around"></textarea></label>
-      <label class="field"><span>What a 528 scorer would do <i class="opt">AI draft, edit freely</i></span><textarea id="move528" maxlength="400" placeholder="The move that gets this item"></textarea></label>
+      <label class="field"><span>My reasoning gap <i class="opt">AI draft, edit freely</i></span><textarea id="gap" maxlength="1200" class="long" placeholder="Where the reasoning slipped"></textarea></label>
+      <label class="field"><span>AAMC logic <i class="opt">AI draft, edit freely</i></span><textarea id="aamc" maxlength="1200" class="long" placeholder="The reasoning the question is built around"></textarea></label>
+      <label class="field"><span>What a 528 scorer would do <i class="opt">AI draft, edit freely</i></span><textarea id="move528" maxlength="1200" class="long" placeholder="The move that gets this item"></textarea></label>
       <button id="analyzelog" class="btn sm wide" type="button">Draft the three AI fields</button>
       <button id="logq" class="btn primary wide">Log attempt</button>
-      <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Logs itself once the page shows your answer and the key. Saves your answer, timing, topic, the notes and a paraphrased summary of the question, never the copied question or explanation text.</p>
+      <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Once the page shows your answer and the key, the AI drafts the notes; check them and hit Log attempt. Missed ones also get an Anki card. Saves your answer, timing, topic, the notes and a paraphrased summary of the question, never the copied question or explanation text.</p>
     </section>
 
     <!-- tutor -->

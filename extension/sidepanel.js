@@ -269,6 +269,7 @@ function composeNotes() {
   return parts.map(([k, v]) => `${k}: ${v}`).join('\n');
 }
 async function logQuestion() {
+  if (q.logged) return toast('Already logged this question', 'bad');
   const c = concepts.find(x => x.label === $('concept').value);
   if ($('concept').value && !c) return toast('Pick a concept from the list', 'bad');
   try {
@@ -278,10 +279,13 @@ async function logQuestion() {
       topic_label: page.snap?.topic || undefined } });
     q.logged = true; $('logq').textContent = 'Logged ✓';
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
-    for (const id of ['qid', 'secs', 'reason', 'gap', 'aamc', 'move528']) { $(id).value = ''; $(id).classList.remove('auto'); }
-    setLetter('mine', ''); setLetter('keyans', '');
-    userTouched = { ...userTouched, mine: true, keyans: true, qid: true, result: true, secs: true, concept: true }; // don't re-fill the same question
-    for (const id of ['qid', 'secs', 'concept']) $(id).classList.remove('auto');
+    // keep what was logged on screen; a new question resets the form
+    const s = page.snap;
+    if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardAdded) { // missed: make the Anki card from it
+      if (!q.cardRequested && s.stem) q.cardP = suggestCard(s);
+      await q.cardP;
+      if ($('front').value.trim() && $('back').value.trim()) { q.cardAdded = true; await addCard(); }
+    }
   } catch (e) { toast(e.message, 'bad'); }
 }
 // Streams one tutor reply. onText gets the text so far. Throws on server/stream errors.
@@ -367,16 +371,7 @@ async function analyze(auto) {
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
     if (page.snap?.stem !== s.stem) return; // moved to another question meanwhile
     fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528); q.summary = r.summary;
-    if (auto === true && !q.logged && s.chosen && s.correct) {
-      await logQuestion();
-      if (s.chosen !== s.correct && !q.cardAdded) { // missed: make the Anki card from it automatically
-        if (!q.cardRequested && s.stem) q.cardP = suggestCard(s);
-        await q.cardP;
-        if ($('front').value.trim() && $('back').value.trim()) { q.cardAdded = true; await addCard(); }
-      }
-      return;
-    }
-    toast('Drafted: check and edit before logging', 'good');
+    toast(auto === true ? 'Notes drafted. Check them, then hit Log attempt' : 'Drafted: check and edit before logging', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { btns.forEach(b => { b.disabled = false; }); $('analyze').textContent = old; }
 }
 
@@ -490,3 +485,8 @@ document.addEventListener('visibilitychange', () => { if (panelVisible()) scan(f
 setInterval(() => { if (panelVisible()) { refreshToday(); refreshAnki(); api('/ext/info').then(maybeSelfUpdate).catch(() => {}); } }, 60000);
 
 chrome.storage.local.get('cfg').then(({ cfg: c }) => { if (c) { cfg = c; $('key').value = c.key; $('port').value = c.port; } connect(); });
+// the three AI note boxes grow to fit their text so nothing needs expanding
+function fitLong() { for (const t of document.querySelectorAll('textarea.long')) { t.style.height = 'auto'; t.style.height = Math.max(130, t.scrollHeight + 2) + 'px'; } }
+for (const t of document.querySelectorAll('textarea.long')) t.addEventListener('input', fitLong);
+new MutationObserver(fitLong).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
+setInterval(fitLong, 1000);

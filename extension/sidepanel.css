@@ -154,3 +154,4 @@ select { width: 100%; }
 .detail .expl { margin: 6px 0 0; padding: 7px 9px; border-left: 3px solid var(--line); background: var(--panel-2); white-space: pre-wrap; max-height: 180px; overflow: auto; }
 .detail .meta { color: var(--faint); margin-top: 4px; }
 .debugout { margin-top: 8px; min-height: 120px; font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: auto; }
+textarea.long { min-height: 130px; overflow-y: hidden; }

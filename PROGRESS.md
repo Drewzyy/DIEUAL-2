@@ -299,3 +299,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.23: Daily Schedule merged away (Today's Session holds the checklist); new Calendar tab: month grid, day types, tasks per day, tick from the day panel.
 - 0.15.24: Today's list and Daily checklist merged into one list on Today's Session (plan items, carried-over items, adaptive tasks with reasons, Regenerate in header).
 - 0.15.25: companion detects subject + chapter (keyword hints), Log tab first, auto-drafts AI notes + paraphrased question summary and auto-logs once graded, auto-makes an Anki card for misses; mindset/guessed fields removed; Draft works without a detected stem.
+- 0.15.26: companion no longer auto-sends; drafts notes on grade, you review and hit Log. Fields stay filled after logging; double-log blocked; missed-question card made on Log. AI note boxes are taller and grow to fit.
