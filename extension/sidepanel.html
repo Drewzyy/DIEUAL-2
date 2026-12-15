@@ -51,7 +51,7 @@
         <summary>What was detected <i class="opt">shown here only, never saved</i></summary>
         <div id="detailbody"></div>
       </details>
-      <div class="quick"><button id="debugdet" class="btn ghost sm" title="Copies the page's tag/class/role skeleton, with no text, so detection can be tuned for this site">Debug detection</button><button id="importpage" class="btn sm" title="Read the table of questions on this results page, once, and import it">Import this page</button></div>
+      <div class="quick"><button id="debugdet" class="btn ghost sm" title="Copies the page's tag/class/role skeleton, with no text, so detection can be tuned for this site">Debug detection</button><button id="importpage" class="btn sm" hidden title="Read the table of questions on this results page, once, and import it">Import this page</button></div>
       <p class="hint" id="debugnote" hidden></p>
       <textarea id="debugout" class="debugout" readonly hidden aria-label="Page structure, no text"></textarea>
       <blockquote id="selection" class="sel" hidden></blockquote>
@@ -61,11 +61,13 @@
       <button role="tab" data-tab="log" aria-selected="true">Log</button>
       <button role="tab" data-tab="tutor" aria-selected="false">Tutor</button>
       <button role="tab" data-tab="card" aria-selected="false">Card</button>
-      <button role="tab" data-tab="import" aria-selected="false">Import</button>
+      <button role="tab" data-tab="import" hidden aria-selected="false">Import</button>
     </nav>
 
     <!-- Anki card -->
     <section class="pane" data-pane="card" hidden>
+      <button id="gencards" class="btn wide">Generate cards from what I missed</button>
+      <div id="cardpicks"></div>
       <label class="field"><span>Front</span><textarea id="front" maxlength="400" placeholder="One atomic question"></textarea></label>
       <label class="field"><span>Back</span><textarea id="back" maxlength="600" placeholder="Shortest correct answer"></textarea></label>
       <label class="field"><span>Tags</span><input id="tags" placeholder="enzymes, missed"></label>

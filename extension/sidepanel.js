@@ -281,11 +281,7 @@ async function logQuestion() {
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
     // keep what was logged on screen; a new question resets the form
     const s = page.snap;
-    if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardAdded) { // missed: make the Anki card from it
-      if (!q.cardRequested && s.stem) q.cardP = suggestCard(s);
-      await q.cardP;
-      if ($('front').value.trim() && $('back').value.trim()) { q.cardAdded = true; await addCard(); }
-    }
+    if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardsMade) { showTab('card'); genCards(); } // missed: draft cards for you to pick from
   } catch (e) { toast(e.message, 'bad'); }
 }
 // Streams one tutor reply. onText gets the text so far. Throws on server/stream errors.
@@ -352,7 +348,7 @@ function parseAnalysis(text) {
   const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
-    const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 400) : '');
+    const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 1200) : '');
     const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move), summary: f(j.summary) };
     return r.gap || r.aamc_logic || r.move_528 ? r : null;
   } catch { return null; }
@@ -490,3 +486,42 @@ function fitLong() { for (const t of document.querySelectorAll('textarea.long'))
 for (const t of document.querySelectorAll('textarea.long')) t.addEventListener('input', fitLong);
 new MutationObserver(fitLong).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
 setInterval(fitLong, 1000);
+
+// ---------- cards from a miss: AI drafts a few, you keep the ones you like ----------
+const CARDS_PROMPT = 'I missed this question. Write 3 atomic Anki cards that would stop me missing it again, aimed at the exact misconception behind my pick and the key fact or relationship. Keep backs short. Do not copy the question wording. Reply with only JSON: {"cards":[{"front":"...","back":"..."}]}';
+async function genCards() {
+  const s = page.snap;
+  if (!s || !(s.stem || s.explanation || s.text)) return toast('Open a question first', 'bad');
+  if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
+  q.cardsMade = true;
+  const box = $('cardpicks'), b = $('gencards'); box.textContent = ''; b.disabled = true; b.textContent = 'Drafting cards…';
+  try {
+    const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [pageContext(), $('gap').value && `My reasoning gap: ${$('gap').value}`].filter(Boolean).join('\n').slice(0, 3900) };
+    if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
+    const text = (await streamTutor(CARDS_PROMPT, ctx)).text;
+    let cards = [];
+    try { cards = JSON.parse(/\{[\s\S]*\}/.exec(text)[0]).cards || []; } catch {}
+    cards = cards.filter(c => c && typeof c.front === 'string' && typeof c.back === 'string' && c.front.trim() && c.back.trim()).slice(0, 5);
+    if (!cards.length) throw new Error('The AI did not return any cards. Try again.');
+    for (const c of cards) {
+      const d = el('div', 'cardpick');
+      const f = el('textarea'); f.value = c.front.trim(); f.maxLength = 400;
+      const k = el('textarea'); k.value = c.back.trim(); k.maxLength = 400;
+      const add = el('button', 'btn primary', 'Send to Anki'), skip = el('button', 'btn', 'Skip');
+      add.onclick = async () => {
+        add.disabled = true; add.textContent = 'Adding…';
+        try {
+          const tags = $('tags').value.split(/[\s,]+/).filter(Boolean).map(t => t.replace(/[^\w:-]/g, ''));
+          const r = await api('/anki/card', { method: 'POST', body: { front: f.value.trim(), back: k.value.trim(), tags: [...tags, page.source, 'missed'] } });
+          if (r.added) { d.remove(); toast('Added to Anki', 'good'); setTimeout(refreshAnki, 2500); }
+          else { toast(`Not added: ${r.reason}`, 'bad'); add.disabled = false; add.textContent = 'Send to Anki'; }
+        } catch (e) { toast(e.message, 'bad'); add.disabled = false; add.textContent = 'Send to Anki'; }
+      };
+      skip.onclick = () => d.remove();
+      const row = el('div', 'row'); row.append(add, skip);
+      d.append(el('span', 'opt', 'Front'), f, el('span', 'opt', 'Back'), k, row);
+      box.append(d);
+    }
+  } catch (e) { toast(e.message, 'bad'); q.cardsMade = false; } finally { b.disabled = false; b.textContent = 'Generate cards from what I missed'; }
+}
+$('gencards').addEventListener('click', genCards);

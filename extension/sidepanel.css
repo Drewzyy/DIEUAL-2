@@ -155,3 +155,6 @@ select { width: 100%; }
 .detail .meta { color: var(--faint); margin-top: 4px; }
 .debugout { margin-top: 8px; min-height: 120px; font: 11px/1.35 ui-monospace, Menlo, Consolas, monospace; white-space: pre; overflow: auto; }
 textarea.long { min-height: 130px; overflow-y: hidden; }
+.cardpick { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px; margin: 8px 0; display: grid; gap: 6px; }
+.cardpick .row { display: flex; gap: 6px; }
+#cardpicks { margin-bottom: 10px; }
