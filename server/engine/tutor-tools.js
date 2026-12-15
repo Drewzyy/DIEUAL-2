@@ -26,6 +26,19 @@ function ensureDay(db, d) {
   db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,'')").run(d, DOW[new Date(d + 'T00:00:00Z').getUTCDay()], prev?.type || 'Study', prev?.phase || 'other');
 }
 /** Build a repeating daily schedule: each task x count on every chosen day in [start,end]. replace drops (never deletes) undone items already there. */
+const CATS = ['read', 'anki', 'uworld', 'review', 'life', 'fl', 'cars', 'other'];
+export function inferCat(label, cat) {
+  const c = String(cat || '').toLowerCase();
+  if (CATS.includes(c) && c !== 'other') return c;
+  const l = String(label || '');
+  if (/anki|flashcard/i.test(l)) return 'anki';
+  if (/uworld|qpack|q-pack|question|passage|section bank/i.test(l)) return 'uworld';
+  if (/full.?length|\bfl\b/i.test(l)) return 'fl';
+  if (/cars/i.test(l)) return 'cars';
+  if (/review|missed/i.test(l)) return 'review';
+  if (/content|chapter|read|video|kaplan|khan/i.test(l)) return 'read';
+  return 'other';
+}
 export function setSchedule(db, { start, end, tasks, weekdays, replace }) {
   return tx(db, () => {
     let dropped = 0, added = 0, days = 0;
@@ -35,7 +48,7 @@ export function setSchedule(db, { start, end, tasks, weekdays, replace }) {
       if (replace) dropped += db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='replaced by tutor schedule', updated_at=${NOW()} WHERE date=? AND done_at IS NULL AND status!='dropped' AND cat!='life'`).run(d).changes;
       for (const t of tasks) {
         const label = t.count ? `${t.label}: ${t.count}${t.unit ? ' ' + t.unit : ''}` : t.label, idx = nextIdx(db, d);
-        db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(d, idx, label + '|' + crypto.randomBytes(4).toString('hex')), d, idx, label, t.cat);
+        db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(d, idx, label + '|' + crypto.randomBytes(4).toString('hex')), d, idx, label, inferCat(t.label, t.cat));
         added++;
       }
     }
@@ -112,7 +125,7 @@ export const TOOLS = {
     check: a => ({ order: a.order === 'subject' ? 'subject' : 'chapter', ...(a.start_date ? { start_date: date(a.start_date, 'start_date') } : {}), ...(a.per_day ? { per_day: Math.min(20, int(a.per_day, 'per_day')) } : {}) }),
     run: (e, a) => reorderAnki(e.db, a) },
   add_plan_item: { kind: 'write', desc: 'Add a plan item on a date. args: {date, label, cat?}',
-    check: a => ({ date: date(a.date, 'date'), label: str(a.label, 'label', 300), cat: a.cat ? String(a.cat).slice(0, 40) : 'other' }),
+    check: a => ({ date: date(a.date, 'date'), label: str(a.label, 'label', 300), cat: inferCat(a.label, a.cat) }),
     run: (e, a) => tx(e.db, () => { ensureDay(e.db, a.date); const idx = nextIdx(e.db, a.date);
       const r = e.db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(a.date, idx, a.label + '|' + crypto.randomBytes(4).toString('hex')), a.date, idx, a.label, a.cat);
       return { id: Number(r.lastInsertRowid) }; }) },
@@ -162,7 +175,7 @@ export const TOOL_PROMPT = `TOOLS. You can read and change the student's app dat
 \`\`\`action
 {"tool":"name","args":{...}}
 \`\`\`
-Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item). When the student says "make this my schedule" or gives daily amounts (e.g. 2 QPack passages, 100 Anki reviews, 1 Anki chapter), use set_schedule: one proposal builds the whole range as daily checkboxes; ask only if the dates or counts are truly unclear, otherwise pick sensible ones (through Dec 31 for this QPacks+Anki month) and say what you chose. For plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
+Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item). When the student says "make this my schedule" or gives daily amounts (e.g. 2 QPack passages, 100 Anki reviews, 1 Anki chapter), use set_schedule: one proposal builds the whole range as daily checkboxes; ask only if the dates or counts are truly unclear, otherwise pick sensible ones (through Dec 31 for this QPacks+Anki month) and say what you chose. Set cat so each task shows in its tab: anki = Anki tab, uworld = Question Review (QPacks, UWorld, passages), read = Curriculum, fl = Full-Length Exams, review = Question Review. If you leave cat out it is guessed from the label. For plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
 ${''}Available tools:\n`;
 
 const ACTION_RE = /```action\s*\n?([\s\S]*?)```\s*$/;

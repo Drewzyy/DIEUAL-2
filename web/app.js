@@ -90,7 +90,7 @@ async function go(route) {
   const main = $('#main');
   if (!keep) main.replaceChildren(h('p', { class: 'skel' }, 'Loading…'));
   const tok = ++goSeq;
-  try { const v = await VIEWS[current](); if (tok !== goSeq) return; main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
+  try { const [v, tt] = await Promise.all([VIEWS[current](), tabTasks(current)]); if (tok !== goSeq) return; if (tt && v.children.length) v.insertBefore(tt, [...v.children].find(c => c.tagName !== 'H1' && !c.classList.contains('sub')) || null); main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
   main.focus({ preventScroll: true });
   if (keep) { main.scrollTop = keep[1]; if (document.scrollingElement) document.scrollingElement.scrollTop = keep[2]; window.scrollTo(0, keep[0]); }
   renderCountdown();
@@ -306,6 +306,28 @@ function planItemRow(it, from) {
     h('input', { type: 'checkbox', checked: !!it.done_at, onchange: async e => { try { await api(`/plan/item/${it.id}`, { method: 'PUT', body: { done: e.target.checked } }); go(current); } catch (er) { fail(er); } } }),
     h('div', {}, h('div', { class: 'ttl' }, it.label), from ? h('div', { class: 'why' }, `rolled over from ${fmtDate(from)}`) : null),
     h('span', { class: 'tag cat-' + it.cat }, CAT_LABEL[it.cat] || it.cat));
+}
+// Plan items that belong to a tab show up at the top of that tab, tickable there.
+const TAB_TASKS = {
+  anki: { cats: ['anki'], re: /anki|flashcard|cards?\b/i },
+  missed: { cats: ['uworld', 'review'], re: /uworld|qpack|q-pack|question|review|passage/i },
+  drill: { cats: [], re: /drill|weak/i },
+  practice: { cats: [], re: /qpack|q-pack|practice|section bank|aamc/i },
+  curriculum: { cats: ['read'], re: /content|chapter|read|kaplan|khan/i },
+  videos: { cats: [], re: /video|khan/i },
+  exams: { cats: ['fl'], re: /full.?length|\bfl\b/i },
+};
+async function tabTasks(route) {
+  const m = TAB_TASKS[route]; if (!m) return null;
+  let plan; try { plan = await api('/plan/today'); } catch { return null; }
+  if (!plan?.today) return null;
+  const hit = i => i.cat !== 'life' && (m.cats.includes(i.cat) || m.re.test(i.label || ''));
+  const items = [...plan.today.filter(hit).map(i => [i]), ...(plan.rollovers || []).filter(hit).map(i => [i, i.date])];
+  if (!items.length) return null;
+  const done = items.filter(([i]) => i.done_at).length;
+  return h('div', { class: 'card tab-tasks', 'data-testid': 'tab-tasks' },
+    h('div', { class: 'row between' }, h('h2', {}, "Today's tasks here"), h('span', { class: 'muted' }, `${done}/${items.length} done`)),
+    ...items.map(([i, from]) => planItemRow(i, from)));
 }
 function planSection(plan) {
   if (!plan) return h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h2', {}, 'Your study plan'),

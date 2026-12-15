@@ -131,3 +131,13 @@ test('set_schedule: builds daily checkbox items, replace drops not deletes, no n
   const wk = setSchedule(db, vet({ tool: 'set_schedule', args: { start: '2026-12-21', end: '2026-12-27', weekdays: [1, 3], tasks: [{ label: 'CARS' }] } }).args);
   assert.equal(wk.days, 2);
 });
+
+test('inferCat maps labels to the tab they belong in', async () => {
+  const { inferCat } = await import('../server/engine/tutor-tools.js');
+  assert.equal(inferCat('Anki reviews: 100'), 'anki');
+  assert.equal(inferCat('QPack passages: 2'), 'uworld');
+  assert.equal(inferCat('UWorld block', 'other'), 'uworld');
+  assert.equal(inferCat('Kaplan chapter'), 'read');
+  assert.equal(inferCat('Walk', 'life'), 'life');
+  assert.equal(inferCat('Something odd'), 'other');
+});

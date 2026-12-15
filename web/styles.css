@@ -237,3 +237,16 @@ body.focus-mode .focus-keep .script, body.focus-mode .focus-keep [data-testid=se
 .set-group > summary::before { content: '▸'; transition: transform .15s; }
 .set-group[open] > summary::before { transform: rotate(90deg); }
 .set-group > .grid { padding: 0 12px 12px; }
+
+/* Proportional layout pass (0.15.22) */
+main { margin: 0 auto; padding: clamp(18px, 3vw, 32px) clamp(16px, 3.5vw, 40px) 88px; }
+h1 { font-size: clamp(24px, 2.4vw, 30px); }
+main > div > .card, main > div > .grid, main > div > .tab-tasks { margin-bottom: 16px; }
+.grid { gap: clamp(12px, 1.4vw, 18px); }
+.grid:has(> .c3), .grid:has(> .c4) { align-items: stretch; }
+.card { padding: clamp(14px, 1.6vw, 20px) clamp(16px, 1.8vw, 22px); }
+.card > h2:first-child, .card > .row:first-child h2 { margin-bottom: 8px; }
+.tab-tasks { border-left: 3px solid var(--accent); }
+.tab-tasks .task { padding: 10px 0; }
+.task .ttl { line-height: 1.35; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .stat { font-size: 24px; } .task { grid-template-columns: 22px 1fr; } .task > .tag { grid-column: 2; justify-self: start; } }
