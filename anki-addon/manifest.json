@@ -1,5 +1,6 @@
 {
   "package": "mcat_ascend_live",
   "name": "MCAT Ascend live link",
-  "mod": 0
+  "mod": 0,
+  "version": "0.2.0"
 }

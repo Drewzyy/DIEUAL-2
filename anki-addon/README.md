@@ -1,10 +1,13 @@
 # MCAT Ascend live link (Anki add-on)
 
 Tells the MCAT Ascend app which card you are reviewing and which button you pressed, while you study.
-It only sends ids, deck name, tags, the button (1-4) and seconds spent. No card text. It never changes
-scheduling, cards or notes. If the app is closed, it does nothing.
+It sends ids, deck name, tags, the button (1-4), seconds spent and each card's state (queue, type,
+interval, reps, lapses, days until due). It also sends periodic snapshots: deck due counts (new, learning,
+review), card-state totals (new, learning, young, mature, suspended, due) and today's totals (cards
+studied, seconds, Again presses), and a signal after each sync. No card text (no fields, question or
+answer). It never changes scheduling, cards or notes. If the app is closed, it does nothing.
 
-You still need AnkiConnect for syncing history and adding cards. This add-on is the live part.
+You still need AnkiConnect for full review history and adding cards. This add-on is the live part.
 
 ## Install
 
