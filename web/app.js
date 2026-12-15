@@ -742,7 +742,7 @@ function ankiSnap(live) {
   const sn = live.snapshot;
   if (!sn) return h('p', { class: 'muted', style: { fontSize: '12px' } }, 'No deck snapshot yet. Reinstall the add-on from the latest release (version 0.2.0 or newer) to send deck counts.');
   const t = sn.totals || {}, td = sn.today || {};
-  const decks = (sn.decks || []).filter(d => d.new || d.learn || d.review).sort((a, b) => (b.review + b.learn + b.new) - (a.review + a.learn + a.new));
+  const decks = [...(sn.decks || [])].sort((a, b) => (b.review + b.learn + b.new) - (a.review + a.learn + a.new) || a.name.localeCompare(b.name));
   return h('div', { style: { marginTop: '12px' } },
     h('p', { class: live.snapshot_fresh ? 'muted' : 'warn', style: { fontSize: '12px' } }, `Deck snapshot from Anki ${new Date(sn.at).toLocaleString()}${live.snapshot_fresh ? '' : ' (old: Anki is probably closed)'}.`),
     live.snapshot_fresh && sn.current_deck ? h('p', {}, h('b', {}, 'Current deck: '), sn.current_deck.name) : null,
@@ -750,7 +750,7 @@ function ankiSnap(live) {
     h('div', { class: 'grid' }, ...[['Due today', t.due_today], ['New', t.new], ['Learning', t.learning], ['Young', t.young], ['Mature', t.mature], ['Suspended', t.suspended]]
       .map(([l, v]) => h('div', { class: 'card c2', style: { gridColumn: 'span 2' } }, h('div', { class: 'muted' }, l), h('div', { class: 'stat' }, v ?? 0)))),
     decks.length ? h('table', {}, h('tr', {}, ['Deck', 'New', 'Learning', 'Due'].map(x => h('th', {}, x))),
-      decks.slice(0, 40).map(d => h('tr', {}, h('td', {}, d.name), h('td', {}, d.new), h('td', {}, d.learn), h('td', {}, d.review)))) : h('div', { class: 'empty' }, 'Nothing due in any deck.'));
+      decks.map(d => h('tr', { class: d.new || d.learn || d.review ? '' : 'muted' }, h('td', {}, d.name), h('td', {}, d.new), h('td', {}, d.learn), h('td', {}, d.review)))) : h('div', { class: 'empty' }, 'No decks reported.'));
 }
 
 // ---------- Curriculum ----------
