@@ -220,6 +220,9 @@ test('concept guess from page text picks the right concept for typical question 
   assert.equal(top('Under operant conditioning, a rat presses a lever more often when the lever press removes a loud noise.'), 'operant-conditioning');
   assert.equal(top('Glucose is converted to pyruvate yielding net 2 ATP and 2 NADH; hexokinase and phosphofructokinase are regulated.'), 'glycolysis');
   assert.deepEqual(guessConcepts(db, 'hi'), []);
+  const hl = guessConcepts(db, 'A radioactive isotope has a half-life of 8 days. A sample starts with 80 g of the isotope. What mass of the sample remains after 24 days? The nucleus emits a beta particle.')[0];
+  assert.equal(hl.id, 'nuclear-decay-and-half-life');
+  assert.equal(hl.subject, 'Physics'); assert.equal(hl.chapter, 'Atomic and Nuclear Phenomena');
 });
 
 test('card suggestion: plain card from the page without AI; AI card when allowed', async () => {
@@ -292,4 +295,14 @@ test('correct answers enter review as kind correct; a tune-up note resolves them
   S.reviewMissed(db, a.missed_id, { strategy_note: 'skip to the graph first', time_note: '95s, target 70s' });
   const r = S.listMissed(db).find(x => x.id === a.missed_id);
   assert.equal(r.status, 'resolved'); assert.equal(r.strategy_note, 'skip to the graph first'); assert.equal(r.time_note, '95s, target 70s');
+});
+
+test('attempt stores a paraphrased question summary and fills it on a repeat if empty', async () => {
+  const { openDb } = await import('../server/db.js');
+  const S = await import('../server/engine/services.js');
+  const db = openDb(':memory:');
+  S.recordAttempt(db, { source: 'uworld', external_id: 'q1', correct: false });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'q1', correct: true, stem_note: 'Half-life of an isotope given decay data' });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'q1', correct: true, stem_note: 'other' });
+  assert.equal(db.prepare("SELECT stem_note FROM question_record WHERE external_id='q1'").get().stem_note, 'Half-life of an isotope given decay data');
 });

@@ -1,3 +1,4 @@
+import { keywordHits, chapterFor } from './topicHints.js';
 // Obsidian vault <-> local FTS index. Markdown files stay authoritative; the index is disposable.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -125,6 +126,8 @@ export function guessConcepts(db, text, limit = 3) {
     const hit = words.filter(w => textStems.has(stem(w))).length / words.length;
     if (hit === 1) add(c.id, 3.5 + Math.min(words.length, 3) * 0.3); else if (hit >= 0.5 && words.length >= 2) add(c.id, 1.2 * hit);
   }
+  // keyword cues (half-life, capacitor, buffer...) outweigh loose name overlap
+  for (const [id, n] of Object.entries(keywordHits(t))) add(id, 2.5 + Math.min(n, 6) * 1.2);
   const words = (t.match(/[a-z][a-z0-9-]{3,}/g) || []).slice(0, 400);
   const freq = {}; for (const w of words) freq[w] = (freq[w] || 0) + 1;
   const top = Object.entries(freq).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([w]) => w).join(' ');
@@ -133,5 +136,6 @@ export function guessConcepts(db, text, limit = 3) {
     if (c) add(c.id, 3 - i * 0.4);
   });
   return [...score.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit)
-    .map(([id, sc]) => ({ ...db.prepare('SELECT id, name, topic_id FROM concept WHERE id=?').get(id), score: Math.round(sc * 10) / 10 }));
+    .map(([id, sc]) => db.prepare('SELECT id, name, topic_id, subject_id FROM concept WHERE id=?').get(id)).filter(Boolean)
+    .map((c, i, a) => ({ ...c, ...chapterFor(c), score: Math.round(score.get(c.id) * 10) / 10 }));
 }

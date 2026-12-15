@@ -121,10 +121,12 @@ async function scanOnce(force) {
   const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url;
   const m = SITES.find(([re]) => re.test(snap.host));
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); guessConcept(); }
+  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('logq').textContent = 'Log attempt'; guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
+  // answered and graded on the page: draft the AI notes and log it once, automatically
+  if (snap.chosen && snap.correct && !q.autoRan && $('sendpage').checked) { q.autoRan = true; showTab('log'); analyze(true); }
 }
 async function guessConcept() {
   const s = page.snap; if (!s) return;
@@ -148,7 +150,7 @@ function renderPage(s, msg) {
   if (s.hasExplanation) facts.append(el('span', 'fact', 'Explanation shown'));
   for (const [k, v] of [['Subject', s.subject], ['System', s.system], ['Topic', s.topic]]) if (v) facts.append(el('span', 'fact', `${k}: ${v}`));
   for (const g of page.guesses.slice(0, 2)) {
-    const c = el('span', 'fact concept', `◆ ${g.name}`); c.title = 'Use this concept in the log';
+    const c = el('span', 'fact concept', `◆ ${g.name}${g.subject ? ` · ${g.subject}${g.chapter ? ` › ${g.chapter}` : ''}` : ''}`); c.title = 'Use this concept in the log';
     c.onclick = () => { const x = concepts.find(k => k.id === g.id); if (x) { $('concept').value = x.label; userTouched.concept = true; toast('Concept set'); } };
     facts.append(c);
   }
@@ -205,7 +207,7 @@ function autofill(s) {
   const tags = [page.guesses[0]?.id, page.source !== 'other' ? page.source : null, s.chosen && s.correct && s.chosen !== s.correct ? 'missed' : null].filter(Boolean);
   if (tags.length) fill('tags', tags.join(' '));
   if (s.selection) { if (!userTouched.front && !$('front').value) fill('front', s.selection.slice(0, 400)); } // your highlight wins over a drafted card
-  else if (s.stem && (s.correct || s.hasExplanation) && !q.cardRequested && !userTouched.front && !userTouched.back) suggestCard(s);
+  else if (s.stem && (s.correct || s.hasExplanation) && !q.cardRequested && !userTouched.front && !userTouched.back) q.cardP = suggestCard(s);
 }
 async function suggestCard(s) {
   q.cardRequested = true;
@@ -272,10 +274,11 @@ async function logQuestion() {
   try {
     const r = await api('/attempts', { method: 'POST', body: { source: page.source, external_id: $('qid').value.trim() || undefined, concept_id: c?.id,
       correct: pick.result === '1', confidence: +pick.conf, seconds: +$('secs').value || undefined,
-      my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, mindset: $('mindset').value.trim() || undefined, guessed: $('guessed').value === '' ? undefined : $('guessed').value === '1',
+      my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, guessed: pick.conf === '1' ? true : undefined, stem_note: q.summary || undefined,
       topic_label: page.snap?.topic || undefined } });
+    q.logged = true; $('logq').textContent = 'Logged ✓';
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
-    for (const id of ['qid', 'secs', 'reason', 'gap', 'aamc', 'move528', 'mindset', 'guessed']) { $(id).value = ''; $(id).classList.remove('auto'); }
+    for (const id of ['qid', 'secs', 'reason', 'gap', 'aamc', 'move528']) { $(id).value = ''; $(id).classList.remove('auto'); }
     setLetter('mine', ''); setLetter('keyans', '');
     userTouched = { ...userTouched, mine: true, keyans: true, qid: true, result: true, secs: true, concept: true }; // don't re-fill the same question
     for (const id of ['qid', 'secs', 'concept']) $(id).classList.remove('auto');
@@ -338,20 +341,21 @@ async function askTutor(question) {
 const ANALYZE_PROMPT = `ANALYSIS_JSON Reply with ONLY a JSON object with exactly these string keys, no markdown:
 "gap": where my reasoning most likely slipped, given what I picked, the marked answer and my notes (if I was right, what to double-check);
 "aamc_logic": the reasoning pattern or skill this kind of item is built around and what the right answer must satisfy;
-"move_528": the concrete steps a top scorer takes on an item like this, in order.
-Each value: at most 2 short sentences, in your own words. Do not quote or copy the question, the answer choices or the explanation; describe the reasoning in general terms.`;
+"move_528": the concrete steps a top scorer takes on an item like this, in order;
+"summary": the key facts of the question and passage I would need to recall it later (what was given, what was asked), paraphrased in at most 3 short sentences.
+Each other value: at most 2 short sentences, in your own words. Do not quote or copy the question, the answer choices or the explanation; describe the reasoning in general terms.`;
 function parseAnalysis(text) {
   const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
     const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 400) : '');
-    const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move) };
+    const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move), summary: f(j.summary) };
     return r.gap || r.aamc_logic || r.move_528 ? r : null;
   } catch { return null; }
 }
-async function analyze() {
+async function analyze(auto) {
   const s = page.snap;
-  if (!s?.stem) return toast('Open a question first', 'bad');
+  if (!s || !(s.stem || s.passage || s.explanation || Object.keys(s.choices || {}).length || s.text)) return auto === true || toast('Open a question first', 'bad');
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
   const reason = $('reason').value.trim();
   const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [pageContext(), reason && `Student's own reasoning: ${reason}`].filter(Boolean).join('\n').slice(0, 3900) };
@@ -362,7 +366,16 @@ async function analyze() {
     const r = parseAnalysis((await streamTutor(ANALYZE_PROMPT, ctx)).text);
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
     if (page.snap?.stem !== s.stem) return; // moved to another question meanwhile
-    fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528);
+    fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528); q.summary = r.summary;
+    if (auto === true && !q.logged && s.chosen && s.correct) {
+      await logQuestion();
+      if (s.chosen !== s.correct && !q.cardAdded) { // missed: make the Anki card from it automatically
+        if (!q.cardRequested && s.stem) q.cardP = suggestCard(s);
+        await q.cardP;
+        if ($('front').value.trim() && $('back').value.trim()) { q.cardAdded = true; await addCard(); }
+      }
+      return;
+    }
     toast('Drafted: check and edit before logging', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { btns.forEach(b => { b.disabled = false; }); $('analyze').textContent = old; }
 }

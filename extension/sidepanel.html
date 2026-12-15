@@ -58,14 +58,14 @@
     </section>
 
     <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="card" aria-selected="true">Card</button>
-      <button role="tab" data-tab="log" aria-selected="false">Log</button>
+      <button role="tab" data-tab="log" aria-selected="true">Log</button>
       <button role="tab" data-tab="tutor" aria-selected="false">Tutor</button>
+      <button role="tab" data-tab="card" aria-selected="false">Card</button>
       <button role="tab" data-tab="import" aria-selected="false">Import</button>
     </nav>
 
     <!-- Anki card -->
-    <section class="pane" data-pane="card">
+    <section class="pane" data-pane="card" hidden>
       <label class="field"><span>Front</span><textarea id="front" maxlength="400" placeholder="One atomic question"></textarea></label>
       <label class="field"><span>Back</span><textarea id="back" maxlength="600" placeholder="Shortest correct answer"></textarea></label>
       <label class="field"><span>Tags</span><input id="tags" placeholder="enzymes, missed"></label>
@@ -75,7 +75,7 @@
     </section>
 
     <!-- log a question -->
-    <section class="pane" data-pane="log" hidden>
+    <section class="pane" data-pane="log">
       <div class="seg" id="result" role="radiogroup" aria-label="Result">
         <button data-v="1" class="ok">✓ Correct</button><button data-v="0" class="no on">✗ Incorrect</button>
       </div>
@@ -93,15 +93,13 @@
         <label class="field"><span>Question ID</span><input id="qid" placeholder="optional"></label>
         <label class="field"><span>Seconds</span><input id="secs" type="number" min="0" placeholder="—"></label>
       </div>
-      <label class="field"><span>Mindset <i class="opt">optional</i></span><input id="mindset" maxlength="300" placeholder="rushed, unsure, overconfident, tired"></label>
-      <label class="field"><span>Did you guess?</span><select id="guessed"><option value="">Not sure</option><option value="1">Yes</option><option value="0">No</option></select></label>
       <label class="field"><span>My reasoning <i class="opt">optional, your own words</i></span><textarea id="reason" placeholder="Why you chose it, in the moment"></textarea></label>
       <label class="field"><span>My reasoning gap <i class="opt">AI draft, edit freely</i></span><textarea id="gap" maxlength="400" placeholder="Where the reasoning slipped"></textarea></label>
       <label class="field"><span>AAMC logic <i class="opt">AI draft, edit freely</i></span><textarea id="aamc" maxlength="400" placeholder="The reasoning the question is built around"></textarea></label>
       <label class="field"><span>What a 528 scorer would do <i class="opt">AI draft, edit freely</i></span><textarea id="move528" maxlength="400" placeholder="The move that gets this item"></textarea></label>
       <button id="analyzelog" class="btn sm wide" type="button">Draft the three AI fields</button>
       <button id="logq" class="btn primary wide">Log attempt</button>
-      <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Saves your answer, timing, topic and your notes only, never the question or explanation text.</p>
+      <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Logs itself once the page shows your answer and the key. Saves your answer, timing, topic, the notes and a paraphrased summary of the question, never the copied question or explanation text.</p>
     </section>
 
     <!-- tutor -->

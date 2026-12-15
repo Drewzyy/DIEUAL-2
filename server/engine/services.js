@@ -97,7 +97,8 @@ export function recordAttempt(db, b) {
     const topic = b.concept_id ? db.prepare('SELECT topic_id FROM concept WHERE id=?').get(b.concept_id).topic_id : (b.topic_id || null);
     const section = b.section || (topic ? db.prepare('SELECT section FROM topic WHERE id=?').get(topic)?.section : null);
     if (!qid) qid = Number(db.prepare('INSERT INTO question_record(source,external_id,concept_id,topic_id,section,question_type,stem_note) VALUES (?,?,?,?,?,?,?)')
-      .run(b.source, b.external_id ? String(b.external_id) : null, b.concept_id || null, topic, section, b.question_type || null, b.stem_note || null).lastInsertRowid);
+      .run(b.source, b.external_id ? String(b.external_id) : null, b.concept_id || null, topic, section, b.question_type || null, b.stem_note ? String(b.stem_note).slice(0, 1000) : null).lastInsertRowid);
+    else if (b.stem_note) db.prepare("UPDATE question_record SET stem_note=? WHERE id=? AND (stem_note IS NULL OR stem_note='')").run(String(b.stem_note).slice(0, 1000), qid);
     const at = b.attempted_at || new Date().toISOString();
     const correct = b.correct ? 1 : 0, conf = b.confidence != null ? +b.confidence : null;
     const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning) VALUES (?,?,?,?,?,?,?,?)')
