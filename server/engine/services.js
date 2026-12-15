@@ -104,11 +104,11 @@ export function recordAttempt(db, b) {
       .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null).lastInsertRowid);
     const q = db.prepare('SELECT concept_id FROM question_record WHERE id=?').get(qid);
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
-    // incorrect OR correct-but-guessed enters review (principle: guessed correct answers need review)
+    // every attempt enters review: misses and guesses get diagnosed, correct answers get a 528 tune-up (mindset, strategy, time)
     let missedId = null;
     const guessed = b.guessed === true || b.guessed === 1 ? 1 : b.guessed === false || b.guessed === 0 ? 0 : null;
     const mindset = typeof b.mindset === 'string' && b.mindset.trim() ? b.mindset.trim().slice(0, 300) : null;
-    if (!correct || (conf != null && conf <= 1) || guessed === 1) {
+    {
       missedId = Number(db.prepare('INSERT INTO missed_review(attempt_id,mindset,guessed) VALUES (?,?,?)').run(aid, mindset, guessed).lastInsertRowid);
       for (const c of b.error_categories || []) {
         need(ERROR_CATEGORIES.includes(c), `unknown error category ${c}`);
@@ -161,7 +161,11 @@ export function listMissed(db, { status, days, archived = true, now = new Date()
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id
     LEFT JOIN concept c ON c.id=q.concept_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.attempted_at DESC`).all(...args);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
-  return rows.map(r => ({ ...r, categories: cats.all(r.id).map(x => x.category) }));
+  return rows.map(r => ({ ...r, kind: reviewKind(r), categories: cats.all(r.id).map(x => x.category) }));
+}
+export function reviewKind(r) {
+  if (!r.correct) return 'wrong';
+  return r.guessed === 1 || (r.confidence != null && r.confidence <= 1) ? 'guessed' : 'correct';
 }
 // Archive misses older than the review window. Nothing is deleted; archived rows stay queryable.
 export function archiveOldMissed(db, { days = 3, now = new Date() } = {}) {
@@ -177,12 +181,24 @@ export function reviewMissed(db, id, b) {
     const vals = f.map(k => b[k] ?? m[k]);
     if (b.mindset != null) db.prepare('UPDATE missed_review SET mindset=? WHERE id=?').run(String(b.mindset), id);
     if (b.guessed != null) db.prepare('UPDATE missed_review SET guessed=? WHERE id=?').run(b.guessed ? 1 : 0, id);
+    for (const k of ['strategy_note', 'time_note']) if (b[k] != null) db.prepare(`UPDATE missed_review SET ${k}=? WHERE id=?`).run(String(b[k]).slice(0, 2000), id);
     if (b.blind_review_answer != null) db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=? WHERE id=?')
       .run(b.blind_review_answer, b.blind_review_correct == null ? null : (b.blind_review_correct ? 1 : 0), m.attempt_id);
     if (Array.isArray(b.categories)) {
       for (const c of b.categories) need(ERROR_CATEGORIES.includes(c), `unknown error category ${c}`);
       db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(id);
       for (const c of b.categories) db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(id, c);
+    }
+    const a = db.prepare('SELECT correct, confidence FROM question_attempt WHERE id=?').get(m.attempt_id);
+    const cur = db.prepare('SELECT * FROM missed_review WHERE id=?').get(id);
+    if (reviewKind({ ...a, guessed: cur.guessed }) === 'correct') {
+      // a correct answer has nothing to prove later: one improvement note (mindset, strategy, time, takeaway) closes it
+      const done = [cur.mindset, cur.strategy_note, cur.time_note, vals[5]].some(x => x && String(x).trim());
+      const st = done ? 'resolved' : 'open';
+      db.prepare(`UPDATE missed_review SET ${f.map(k => k + '=?').join(',')}, status=?, reviewed_at=CASE WHEN ?='resolved' THEN coalesce(reviewed_at, datetime('now')) ELSE reviewed_at END,
+        resolved_at=CASE WHEN ?='resolved' THEN coalesce(resolved_at, datetime('now')) ELSE NULL END WHERE id=?`).run(...vals, st, st, st, id);
+      if (done) awardXp(db, 'correct_reviewed', 4, `review:${id}`);
+      return listMissed(db).find(x => x.id === id);
     }
     const complete = vals[2] && vals[4] && (b.categories?.length || db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(id));
     const status = m.status === 'resolved' ? 'resolved' : complete ? 'reviewed' : 'open';
@@ -200,7 +216,7 @@ export function errorPatterns(db, days = 60) {
   const recurringConcepts = db.prepare(`SELECT q.concept_id, c.name, count(*) misses,
     sum(m.status='resolved') resolved FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
     JOIN question_record q ON q.id=a.question_id JOIN concept c ON c.id=q.concept_id
-    WHERE a.attempted_at>=? GROUP BY q.concept_id HAVING misses>=2 ORDER BY misses DESC`).all(since);
+    WHERE a.attempted_at>=? AND a.correct=0 GROUP BY q.concept_id HAVING misses>=2 ORDER BY misses DESC`).all(since);
   const blind = db.prepare(`SELECT count(*) n, sum(blind_review_correct) fixed FROM question_attempt WHERE blind_review_answer IS NOT NULL`).get();
   return { byCategory, recurringConcepts, blindReview: { reviewed: blind.n, corrected: blind.fixed || 0 } };
 }

@@ -283,3 +283,13 @@ test('extension attempt carries mindset and guessed; a guessed correct answer en
   assert.equal(ma.mindset, 'rushed'); assert.equal(ma.guessed, 0);
   assert.ok(mb); assert.equal(mb.guessed, 1);
 });
+
+test('correct answers enter review as kind correct; a tune-up note resolves them; missions skip them', () => {
+  const db = fresh();
+  const a = S.recordAttempt(db, { source: 'uworld', external_id: 'c1', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: '2026-12-14T10:00:00Z' });
+  const m = S.listMissed(db).find(x => x.id === a.missed_id);
+  assert.equal(m.kind, 'correct'); assert.equal(m.status, 'open');
+  S.reviewMissed(db, a.missed_id, { strategy_note: 'skip to the graph first', time_note: '95s, target 70s' });
+  const r = S.listMissed(db).find(x => x.id === a.missed_id);
+  assert.equal(r.status, 'resolved'); assert.equal(r.strategy_note, 'skip to the graph first'); assert.equal(r.time_note, '95s, target 70s');
+});

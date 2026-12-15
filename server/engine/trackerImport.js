@@ -90,7 +90,11 @@ export function importTracker(db, buf, { vaultDir } = {}) {
           .run(q.id, at, r.result === 'N' ? 0 : 1, r.result === 'G' ? 1 : null, r.seconds, r.mine, aUid).lastInsertRowid);
         rep.added++;
       }
-      if (r.result === 'Y' && !r.miss) continue; // correct rows you still tagged with a miss category are shaky: review them too
+      if (r.result === 'Y' && !r.miss) { // clean correct answers still get a 528 tune-up slot
+        if (!db.prepare('SELECT 1 FROM missed_review WHERE uid=? OR attempt_id=?').get(mUid, aid))
+          db.prepare(`INSERT INTO missed_review(attempt_id,uid,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(aid, mUid);
+        continue;
+      }
       rep.misses++;
       const cats = (r.miss || '').split(/[,/;]+/).map(x => MISS[normalizeLabel(x)] || MISS[normalizeLabel(r.miss)]).filter(Boolean);
       for (const c of new Set(cats)) rep.categories[c] = (rep.categories[c] || 0) + 1;

@@ -27,14 +27,14 @@ test('two devices converge on attempts, misses, exams, resources, profile', () =
     assert.equal(db.prepare('SELECT count(*) n FROM exam').get().n, 1);
     assert.equal(db.prepare('SELECT count(*) n FROM resource').get().n, 1);
     assert.equal(S.getProfile(db).target_score, 518);
-    assert.deepEqual(S.listMissed(db)[0].categories, ['content_gap']);
+    assert.deepEqual(S.listMissed(db).find(x => x.kind === 'wrong').categories, ['content_gap']);
     assert.ok(db.prepare("SELECT 1 FROM concept_state WHERE concept_id='enzyme-inhibition'").get(), 'concept state rebuilt');
   }
   // idempotent: syncing again adds nothing
   roundTrip(v, pc, laptop);
   assert.equal(laptop.prepare('SELECT count(*) n FROM question_attempt').get().n, 2);
   // newest edit wins: diagnose on laptop, it reaches pc
-  const lid = S.listMissed(laptop)[0].id;
+  const lid = S.listMissed(laptop).find(x => x.kind === 'wrong').id;
   S.reviewMissed(laptop, lid, { why_wrong: 'forgot Km rule', corrected_understanding: 'competitive raises Km', categories: ['content_gap', 'misreading'] });
   roundTrip(v, pc, laptop);
   const m = S.listMissed(pc).find(x => x.id === miss.missed_id);

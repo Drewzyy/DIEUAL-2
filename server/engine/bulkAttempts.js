@@ -60,7 +60,7 @@ export function bulkAttempts(db, body) {
       const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,seconds,uid) VALUES (?,?,?,?,?)').run(q, at, correct, secs, auid).lastInsertRowid);
       out.added++;
       if (map.concept_id) { out.concept_mapped++; conceptTouched = true; } else if (topicId) out.topic_mapped++;
-      if (!correct) { db.prepare('INSERT INTO missed_review(attempt_id) VALUES (?)').run(aid); out.misses_sent_to_review++; }
+      db.prepare('INSERT INTO missed_review(attempt_id) VALUES (?)').run(aid); out.sent_to_review = (out.sent_to_review || 0) + 1; if (!correct) out.misses_sent_to_review++;
     }
     if (conceptTouched) rebuildConceptStates(db);
   });

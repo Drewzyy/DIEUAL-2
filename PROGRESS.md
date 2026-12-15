@@ -292,3 +292,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.16: Import accepts .jpg/.png. Claude (your sign-in, Haiku, Read tool only on that one file) transcribes it; flashcards import as Anki text, other text becomes a new note in vault Inbox/.
 - 0.15.17: Anki add-on 0.2.0 sends deck counts, card states, today totals and a sync signal; app stores snapshot, pulls on sync, shows it in Studying now and gives it to the tutor.
 - 0.15.18: Studying now lists every Anki deck, empty ones greyed.
+- 0.15.19: Question review now includes correct answers with a 528 tune-up card (mindset, strategy, time notes). Kind filter: wrong/guessed/correct. Migration 16.

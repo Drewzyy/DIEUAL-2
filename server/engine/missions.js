@@ -18,7 +18,7 @@ export function buildCandidates(db, now = new Date()) {
       reason: `${anki.due_today} cards due per last Anki sync${anki.avg_seconds ? `; your average is ${anki.avg_seconds.toFixed(1)}s/card` : ''}. Skipping reviews compounds tomorrow's load.` });
   }
 
-  const open = listMissed(db, { status: 'open' });
+  const open = listMissed(db, { status: 'open' }).filter(m => m.kind !== 'correct');
   if (open.length) {
     const n = Math.min(open.length, 6);
     c.push({ kind: 'missed_review', priority: 1, title: `Diagnose ${n} unreviewed missed question${n > 1 ? 's' : ''}`,

@@ -462,6 +462,11 @@ export const MIGRATIONS = [
   ALTER TABLE anki_live ADD COLUMN lapses INTEGER;
   ALTER TABLE anki_live ADD COLUMN due_days INTEGER;
   `,
+  // 16: review correct answers too: strategy and time-efficiency notes toward the 528 model
+  `
+  ALTER TABLE missed_review ADD COLUMN strategy_note TEXT;
+  ALTER TABLE missed_review ADD COLUMN time_note TEXT;
+  `,
 ];
 
 export function openDb(file) {

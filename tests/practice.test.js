@@ -73,7 +73,8 @@ test('autosave validates, then finish records attempts through recordAttempt; mi
   assert.equal(done.items[byGen[q[1]]].correct_answer, 'B'); assert.equal(done.items[byGen[q[1]]].explanation, 'because');
   assert.equal(db.prepare('SELECT count(*) n FROM question_attempt').get().n, 3, 'unanswered is not logged as an attempt');
   const missed = S.listMissed(db);
-  assert.equal(missed.length, 2); // confident miss + guessed correct
+  assert.equal(missed.length, 3); // every attempt enters review
+  assert.equal(missed.filter(m => m.kind === "correct").length, 1);
   assert.ok(missed.some(m => m.correct === 0 && m.my_answer === 'C' && m.source === 'generated'));
   assert.ok(missed.some(m => m.correct === 1 && m.confidence === 1));
   assert.ok(done.items[byGen[q[1]]].missed_id);

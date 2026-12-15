@@ -165,7 +165,7 @@ export function mergeSnapshot(db, s) {
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at);
       c.added++;
     }
-    const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at'];
+    const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at', 'mindset', 'guessed', 'strategy_note', 'time_note'];
     for (const m of s.missed || []) {
       const attempt = aid(m.attempt_uid); if (!attempt) continue;
       const l = db.prepare('SELECT id, updated_at FROM missed_review WHERE uid=? OR attempt_id=?').get(m.uid, attempt);

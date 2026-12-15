@@ -78,7 +78,7 @@ test('importing the same sheet on two devices does not duplicate through sync (d
   importSyncFiles(a, vault, { force: true }); importSyncFiles(b, vault, { force: true });
   for (const db of [a, b]) {
     assert.equal(db.prepare('SELECT count(*) n FROM question_attempt').get().n, 6);
-    assert.equal(db.prepare('SELECT count(*) n FROM missed_review').get().n, 5);
+    assert.equal(db.prepare('SELECT count(*) n FROM missed_review').get().n, 6);
   }
   const c = fresh(); importSyncFiles(c, vault, { force: true }); // device that never imported the sheet
   assert.equal(c.prepare("SELECT count(*) n FROM question_record WHERE topic_label='Electricity and Magnetism'").get().n, 1);
