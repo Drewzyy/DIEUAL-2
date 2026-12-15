@@ -50,3 +50,11 @@ test('plain text image becomes a new vault note', async () => {
   assert.equal(files.length, 1);
   assert.match(fs.readFileSync(path.join(vault, 'Inbox', files[0]), 'utf8'), /cytosol/);
 });
+test('image read guard accepts the same file through a symlinked folder (macOS /var -> /private/var)', async () => {
+  const { sameFile } = await import('../server/engine/imageImport.js');
+  const fsm = await import('node:fs'), osm = await import('node:os'), pm = await import('node:path');
+  const real = fsm.mkdtempSync(pm.join(osm.tmpdir(), 'img-real-')), link = real + '-link';
+  fsm.symlinkSync(real, link); fsm.writeFileSync(pm.join(real, 'image.png'), 'x');
+  assert.ok(sameFile(pm.join(link, 'image.png'), pm.join(real, 'image.png')));
+  assert.ok(!sameFile(pm.join(real, 'other.png'), pm.join(real, 'image.png')));
+});

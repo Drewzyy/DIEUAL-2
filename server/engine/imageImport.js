@@ -28,6 +28,9 @@ export function buildImageArgs({ model = MODELS.fast }) {
     '--system-prompt', IMAGE_SYSTEM];
 }
 
+// macOS tmpdir is /var/folders/..., which Claude resolves to /private/var/folders/... (a symlink). Compare real paths.
+export const sameFile = (a, b) => { const real = p => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } }; return real(a) === real(b); };
+
 /** Image bytes -> transcribed text, via the Claude CLI. `run` is injectable for tests. */
 export async function transcribeImage(buf, { run = runClaude, model = MODELS.fast, timeoutMs = 180_000 } = {}) {
   const type = imageType(buf);
@@ -38,7 +41,7 @@ export async function transcribeImage(buf, { run = runClaude, model = MODELS.fas
   try {
     fs.writeFileSync(abs, buf);
     const r = await run({ model, prompt: IMAGE_PROMPT(file), cwd: dir, timeoutMs, argv: buildImageArgs({ model }),
-      onToolUse: (name, input) => name === 'Read' && path.resolve(dir, String(input?.file_path || '')) === abs });
+      onToolUse: (name, input) => name === 'Read' && sameFile(path.resolve(dir, String(input?.file_path || '')), abs) });
     const text = String(r.finalText ?? r.text ?? '').replace(/^```\w*\n?|\n?```$/g, '').trim();
     if (!text) throw Object.assign(new Error('Claude found no readable text in the image'), { status: 422 });
     return text;
