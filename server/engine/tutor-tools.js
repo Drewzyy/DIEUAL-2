@@ -20,8 +20,27 @@ const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const NOW = () => "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 function ensureDay(db, d) {
-  if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(d))
-    db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,'Study',NULL,NULL)").run(d, DOW[new Date(d + 'T00:00:00Z').getUTCDay()]);
+  if (db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(d)) return;
+  // Inherit type/phase from the nearest earlier day so new days never show blank or "null".
+  const prev = db.prepare('SELECT type, phase FROM plan_day WHERE date<? ORDER BY date DESC LIMIT 1').get(d);
+  db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,'')").run(d, DOW[new Date(d + 'T00:00:00Z').getUTCDay()], prev?.type || 'Study', prev?.phase || 'other');
+}
+/** Build a repeating daily schedule: each task x count on every chosen day in [start,end]. replace drops (never deletes) undone items already there. */
+export function setSchedule(db, { start, end, tasks, weekdays, replace }) {
+  return tx(db, () => {
+    let dropped = 0, added = 0, days = 0;
+    for (let d = start; d <= end; d = addDays(d, 1)) {
+      if (weekdays && !weekdays.includes(new Date(d + 'T00:00:00Z').getUTCDay())) continue;
+      ensureDay(db, d); days++;
+      if (replace) dropped += db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='replaced by tutor schedule', updated_at=${NOW()} WHERE date=? AND done_at IS NULL AND status!='dropped' AND cat!='life'`).run(d).changes;
+      for (const t of tasks) {
+        const label = t.count ? `${t.label}: ${t.count}${t.unit ? ' ' + t.unit : ''}` : t.label, idx = nextIdx(db, d);
+        db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(d, idx, label + '|' + crypto.randomBytes(4).toString('hex')), d, idx, label, t.cat);
+        added++;
+      }
+    }
+    return { days, added, dropped };
+  });
 }
 const nextIdx = (db, d) => (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(d)?.m ?? -1) + 1;
 function moveItem(db, id, to) {
@@ -97,6 +116,15 @@ export const TOOLS = {
     run: (e, a) => tx(e.db, () => { ensureDay(e.db, a.date); const idx = nextIdx(e.db, a.date);
       const r = e.db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(a.date, idx, a.label + '|' + crypto.randomBytes(4).toString('hex')), a.date, idx, a.label, a.cat);
       return { id: Number(r.lastInsertRowid) }; }) },
+  set_schedule: { kind: 'write', desc: "Make a repeating daily schedule the student ticks off each day. Each task becomes a checklist item on every day in the range. replace:true drops (not deletes) undone items already on those days. args: {start, end (YYYY-MM-DD, max 120 days), tasks:[{label, count?, unit?, cat?}], weekdays?:[0-6, 0=Sun], replace?}",
+    check: a => { const start = date(a.start, 'start'), end = date(a.end, 'end');
+      if (end < start) throw bad('end before start'); if ((Date.parse(end) - Date.parse(start)) / 864e5 > 120) throw bad('range over 120 days');
+      if (!Array.isArray(a.tasks) || !a.tasks.length) throw bad('tasks required');
+      const tasks = a.tasks.slice(0, 15).map((t, i) => ({ label: str(t?.label, `tasks[${i}].label`, 200), ...(t.count ? { count: int(t.count, 'count') } : {}), ...(t.unit ? { unit: String(t.unit).slice(0, 30) } : {}), cat: t.cat ? String(t.cat).slice(0, 40) : 'other' }));
+      const o = { start, end, tasks, replace: !!a.replace };
+      if (Array.isArray(a.weekdays) && a.weekdays.length) o.weekdays = [...new Set(a.weekdays.map(Number).filter(n => n >= 0 && n <= 6))];
+      return o; },
+    run: (e, a) => setSchedule(e.db, a) },
   edit_plan_item: { kind: 'write', desc: "Rename a plan item or set status 'dropped' (skip, not deleted) / 'active'. args: {id, label?, status?}",
     check: a => { const o = { id: int(a.id, 'id') }; if (a.label) o.label = str(a.label, 'label', 300); if (['dropped', 'active'].includes(a.status)) o.status = a.status; if (Object.keys(o).length < 2) throw bad('nothing to change'); return o; },
     run: (e, a) => { const r = e.db.prepare(`UPDATE plan_item SET label=coalesce(?,label), status=coalesce(?,status), updated_at=${NOW()} WHERE id=?`).run(a.label ?? null, a.status ?? null, a.id); if (!r.changes) throw bad(`no plan item ${a.id}`); return { ok: true }; } },
@@ -134,7 +162,7 @@ export const TOOL_PROMPT = `TOOLS. You can read and change the student's app dat
 \`\`\`action
 {"tool":"name","args":{...}}
 \`\`\`
-Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item); for plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
+Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item). When the student says "make this my schedule" or gives daily amounts (e.g. 2 QPack passages, 100 Anki reviews, 1 Anki chapter), use set_schedule: one proposal builds the whole range as daily checkboxes; ask only if the dates or counts are truly unclear, otherwise pick sensible ones (through Dec 31 for this QPacks+Anki month) and say what you chose. For plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
 ${''}Available tools:\n`;
 
 const ACTION_RE = /```action\s*\n?([\s\S]*?)```\s*$/;

@@ -316,7 +316,7 @@ function planSection(plan) {
     roll.length > MAX && !all ? h('button', { class: 'ghost', onclick: () => drawRoll(true) }, `Show all ${roll.length}`) : '');
   drawRoll(false);
   return h('div', { class: 'card', style: { marginBottom: '16px' } },
-    h('div', { class: 'row between' }, h('h2', {}, `${fmtDate(plan.day.date)} · ${plan.day.type}`), h('span', { class: 'muted' }, `${plan.done}/${plan.total} done`)),
+    h('div', { class: 'row between' }, h('h2', {}, `${fmtDate(plan.day.date)}${plan.day.type ? ' · ' + plan.day.type : ''}`), h('span', { class: 'muted' }, `${plan.done}/${plan.total} done`)),
     !plan.is_real_today ? h('p', { class: 'warn', style: { marginTop: 0 } }, 'Today is outside your plan dates, so this shows the first unfinished day.') : null,
     plan.day.note ? h('p', { class: 'muted', style: { marginTop: 0 } }, plan.day.note) : null,
     plan.today.map(i => planItemRow(i)),
@@ -333,7 +333,7 @@ VIEWS.schedule = async () => {
 VIEWS['schedule-all'] = async () => page('Daily Schedule', null, 'Every day of your plan.', scheduleList(await api('/plan/schedule')));
 function scheduleList(days) {
   return h('div', {}, days.map(d => h('div', { class: 'card', style: { marginBottom: '10px' } },
-    h('div', { class: 'row between' }, h('b', {}, `${d.dow}, ${fmtDate(d.date)}`), h('span', { class: 'tag phase-' + d.phase }, d.type)),
+    h('div', { class: 'row between' }, h('b', {}, `${d.dow || ''}${d.dow ? ', ' : ''}${fmtDate(d.date)}`), d.type ? h('span', { class: 'tag phase-' + (d.phase || 'other') }, d.type) : null),
     h('div', { class: 'chips', style: { marginTop: '8px' } }, d.items.map(i => h('span', { class: 'tag cat-' + i.cat + (i.done_at ? ' good' : ''), title: i.done_at ? 'done' : '' }, (i.done_at ? '✓ ' : '') + i.label))))));
 }
 
@@ -499,12 +499,22 @@ async function sendTutor(q, ctx) {
     tutorState.history.push({ role: 'user', content: q }, { role: 'assistant', content: text });
   } catch (e) { meta.textContent = ''; out.replaceChildren(h('span', { class: 'bad' }, e.message)); }
 }
+// Plain-language view of a proposed change. Never prints null/undefined.
+function actionSummary(a) {
+  const x = a.args || {}, dn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (a.tool === 'set_schedule') return h('div', { style: { margin: '6px 0' } },
+    h('div', { class: 'muted' }, `${fmtDate(x.start)} to ${fmtDate(x.end)}${x.weekdays ? ' on ' + x.weekdays.map(d => dn[d]).join(', ') : ', every day'}${x.replace ? '. Replaces unfinished items on those days (kept, not deleted).' : '. Added to what is already there.'}`),
+    h('ul', { style: { margin: '6px 0', paddingLeft: '18px' } }, (x.tasks || []).map(t => h('li', {}, t.count ? `${t.label}: ${t.count}${t.unit ? ' ' + t.unit : ''}` : t.label))));
+  const rows = Object.entries(x).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => h('div', {}, h('span', { class: 'muted' }, k.replace(/_/g, ' ') + ': '), typeof v === 'object' ? (Array.isArray(v) ? `${v.length} item(s)` : Object.values(v).filter(z => z != null).join(', ')) : String(v)));
+  return rows.length ? h('div', { style: { fontSize: '13px', margin: '6px 0' } }, rows) : null;
+}
 function actionCard(a) {
   if (a.kind === 'client') { if (a.tool === 'navigate') { try { go(a.args.view); } catch {} } return h('div', { class: 'meta' }, `Opened ${a.args.view}.`); }
   const status = h('span', { class: 'meta' }, '');
   const card = h('div', { class: 'card action-card', style: { padding: '10px', margin: '6px 0' } },
     h('div', {}, h('b', {}, 'Proposed change: '), a.label),
-    h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', margin: '6px 0' } }, JSON.stringify(a.args, null, 2)),
+    actionSummary(a),
     h('button', { class: 'primary', onclick: async e => { e.target.disabled = true;
       try { const r = await fetch(`/api/tutor/action/${a.id}/confirm`, { method: 'POST', headers: { 'x-ascend-token': TOKEN } });
         const j = await r.json(); if (!r.ok) throw new Error(j.error); status.textContent = ' Applied.'; toast('Applied'); refreshCurrentView?.();

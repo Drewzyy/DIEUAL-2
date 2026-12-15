@@ -294,3 +294,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.18: Studying now lists every Anki deck, empty ones greyed.
 - 0.15.19: Question review now includes correct answers with a 528 tune-up card (mindset, strategy, time notes). Kind filter: wrong/guessed/correct. Migration 16.
 - 0.15.20: screenshot import no longer rejects Claude's Read when macOS temp path resolves through /private/var.
+- 0.15.21: tutor set_schedule tool (say 'make this my schedule' with daily counts, one Apply builds daily checkboxes; replace drops, never deletes). Change cards show plain text, no raw JSON/null. New plan days inherit type/phase.

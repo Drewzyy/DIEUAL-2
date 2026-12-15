@@ -111,3 +111,23 @@ test('move/add/edit plan tools go through confirm', async () => {
   TOOLS.edit_plan_item.run({ db }, vet({ tool: 'edit_plan_item', args: { id: a.id, status: 'dropped' } }).args);
   assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(a.id).status, 'dropped');
 });
+
+test('set_schedule: builds daily checkbox items, replace drops not deletes, no null day fields', async () => {
+  const { setSchedule } = await import('../server/engine/tutor-tools.js');
+  const db = fresh();
+  db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES ('2026-12-15','Tue','QPacks + Anki','phase1','')").run();
+  db.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES ('2026-12-16','Wed','QPacks + Anki','phase1','')").run();
+  db.prepare("INSERT INTO plan_item(uid,date,idx,label,cat) VALUES ('old1','2026-12-16',0,'old thing','other')").run();
+  const v = vet({ tool: 'set_schedule', args: { start: '2026-12-16', end: '2026-12-18', replace: true, tasks: [{ label: 'QPack passages', count: 3 }, { label: 'Anki reviews', count: 150, unit: 'cards', cat: 'anki' }] } });
+  assert.equal(v.kind, 'write');
+  const r = setSchedule(db, v.args);
+  assert.deepEqual(r, { days: 3, added: 6, dropped: 1 });
+  assert.equal(db.prepare("SELECT status FROM plan_item WHERE uid='old1'").get().status, 'dropped');
+  const items = db.prepare("SELECT label FROM plan_item WHERE date='2026-12-17' ORDER BY idx").all().map(x => x.label);
+  assert.deepEqual(items, ['QPack passages: 3', 'Anki reviews: 150 cards']);
+  const day = db.prepare("SELECT * FROM plan_day WHERE date='2026-12-18'").get();
+  assert.equal(day.type, 'QPacks + Anki'); assert.equal(day.phase, 'phase1'); assert.equal(day.note, '');
+  assert.throws(() => vet({ tool: 'set_schedule', args: { start: '2026-12-16', end: '2027-06-01', tasks: [{ label: 'x' }] } }), /120 days/);
+  const wk = setSchedule(db, vet({ tool: 'set_schedule', args: { start: '2026-12-21', end: '2026-12-27', weekdays: [1, 3], tasks: [{ label: 'CARS' }] } }).args);
+  assert.equal(wk.days, 2);
+});
