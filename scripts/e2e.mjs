@@ -140,11 +140,11 @@ try {
     await nav(page, "Today's Session");
     await page.click('text=Regenerate');
     await page.waitForSelector('text=Mission rebuilt');
-    await page.waitForSelector('.task .why');
+    await page.waitForSelector('.sess-row .why');
     const txt = await page.locator('main').innerText();
     assert.match(txt, /Why:/); assert.match(txt, /UWorld: \d+ questions/);
-    await page.locator('.task input[type=checkbox]').first().check();
-    await page.waitForSelector('.task.done');
+    await page.locator('.sess-row:not(.done) input[type=checkbox]').last().check();
+    await page.waitForSelector('.sess-row.done');
     await page.screenshot({ path: `${shots}/03-mission.png` });
   });
 

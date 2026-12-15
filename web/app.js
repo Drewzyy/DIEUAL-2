@@ -479,10 +479,7 @@ async function checklistBlock() {
         t.concept_id ? h('button', { class: 'ghost', onclick: () => openTutor(`Teach me ${t.title.split(': ')[1] || t.title}.`, { screen: 'mission', detail: t.title, concept_id: t.concept_id }) }, 'Teach me') : null)),
     h('div', { class: 'muted', style: { whiteSpace: 'nowrap' } }, `${t.minutes} min`))) : h('div', { class: 'empty' }, m.summary));
   const plan = await api('/plan/today');
-  return [h('h2', { style: { marginTop: '24px' } }, 'Daily checklist', info('mission')),
-    h('p', { class: 'sub' }, plan ? 'Your plan for today, plus adaptive tasks from your performance data.' : m.summary),
-    h('div', { class: 'grid' }, h('div', { class: 'c9', style: { gridColumn: 'span 9' } }, planSection(plan)), h('div', { style: { gridColumn: 'span 3' } }, coachCard(plan))),
-    h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h2', {}, `Adaptive tasks${m.tasks.length ? ` · ${done}/${m.tasks.length}` : ''}`), h('button', { onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list)];
+  return [h('div', { class: 'grid', style: { marginTop: '16px' } }, h('div', { style: { gridColumn: 'span 12' } }, coachCard(plan)))];
 }
 VIEWS.missions = () => VIEWS.session();
 
@@ -1859,7 +1856,7 @@ VIEWS.session = async () => {
         ondragover: e => e.preventDefault(),
         ondrop: e => { e.preventDefault(); if (drag == null || drag === k) return; const cur = s.steps[SESS.i]; const [m] = s.steps.splice(drag, 1); s.steps.splice(k, 0, m); SESS.i = s.steps.indexOf(cur); saveOrder(s.date, s.steps); render(); } },
         h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
-        h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title),
+        h('div', {}, h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title), x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
         h('span', { class: 'muted' }, `${x.minutes}m`),
         h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '☰'));
       return row;
@@ -1878,7 +1875,8 @@ VIEWS.session = async () => {
           choices,
           links.length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted small' }, 'Open:'), ...links.map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
           st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 3, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved; paste into your notes.)' }) : null)),
-      h('div', { class: 'card' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`), list));
+      h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`, info('mission')),
+        h('button', { class: 'ghost', onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list));
   };
   render();
   return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Set the time, press Start, stay on the task.`, wrap, ...checklist);
