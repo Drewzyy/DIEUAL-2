@@ -168,8 +168,12 @@ try {
       if (before > 50) { await box.click(); await page.waitForTimeout(600); const after = await page.evaluate(() => window.scrollY);
         assert.ok(Math.abs(after - before) < 30, `scroll jumped ${before} -> ${after}`); await box.click(); await page.waitForTimeout(400); }
     }
-    await nav(page, 'Daily Schedule');
-    await page.waitForSelector('main h1:has-text("Daily Schedule")');
+    await nav(page, 'Calendar');
+    await page.waitForSelector('main h1:has-text("Calendar")');
+    assert.ok(await page.locator('.cal-cell').count() >= 28);
+    await page.locator('.cal-cell.today').click();
+    await page.waitForSelector('[data-testid=cal-day]');
+    await page.screenshot({ path: 'screenshots/calendar.png', fullPage: true });
   });
 
   await step('import question tracker xlsx from Settings', async () => {

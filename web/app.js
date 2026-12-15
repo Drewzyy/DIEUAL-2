@@ -72,7 +72,7 @@ function modal(title, ...body) {
 
 // ---------- routing ----------
 const ROUTES = [
-  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['schedule', 'Daily Schedule', '▦'], ['tutor', 'AI Tutor', '✦'], ['practice', 'Practice Exams', '◴'],
+  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['calendar', 'Calendar', '▦'], ['tutor', 'AI Tutor', '✦'], ['practice', 'Practice Exams', '◴'],
   ['missed', 'Question Review', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
   ['strategies', 'Strats', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Analytics', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
@@ -97,7 +97,7 @@ async function go(route) {
 }
 const refreshCurrentView = () => go(current);
 let openMissed = 0;
-const PRIMARY = ['dashboard', 'session', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
+const PRIMARY = ['dashboard', 'session', 'calendar', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
 function renderNav() {
   const link = ([id, label, icon]) => h('a', { href: '#' + id, class: id === current ? 'active' : '', 'data-tour': 'nav-' + id, 'aria-current': id === current ? 'page' : null },
     h('span', { 'aria-hidden': 'true', style: { width: '16px', textAlign: 'center' } }, icon), label, id === 'missed' && openMissed ? h('span', { class: 'badge' }, openMissed) : null);
@@ -344,20 +344,44 @@ function planSection(plan) {
     plan.today.map(i => planItemRow(i)),
     roll.length ? h('div', { class: 'rollover' }, h('h3', {}, `⚠ ${roll.length} rolled over from earlier days`), rollBox) : null);
 }
-VIEWS.schedule = async () => {
+VIEWS.schedule = VIEWS['schedule-all'] = () => VIEWS.calendar();
+const CAL = { ym: null, sel: null };
+VIEWS.calendar = async () => {
   const days = await api('/plan/schedule');
-  if (!days.length) return page('Daily Schedule', null, null, h('div', { class: 'empty' }, 'No plan imported yet. Settings → Import your plan.'));
-  const n = new Date(), t = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-  const list = days.filter(d => d.date >= t);
-  const showPast = h('button', { class: 'ghost', onclick: () => go('schedule-all') }, 'Show past days');
-  return page('Daily Schedule', null, `${list.length} remaining days of your plan.`, list.length < days.length ? showPast : null, scheduleList(list));
+  const n = new Date(), iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = iso(n);
+  if (!CAL.ym) CAL.ym = today.slice(0, 7);
+  if (!CAL.sel) CAL.sel = today;
+  const byDate = Object.fromEntries(days.map(d => [d.date, d]));
+  const [y, m] = CAL.ym.split('-').map(Number);
+  const first = new Date(y, m - 1, 1), start = new Date(y, m - 1, 1 - first.getDay());
+  const shift = k => { const d = new Date(y, m - 1 + k, 1); CAL.ym = iso(d).slice(0, 7); go('calendar'); };
+  const cells = [];
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), ds = iso(d), pd = byDate[ds];
+    if (i >= 35 && d.getMonth() !== m - 1) break;
+    const items = pd?.items || [], done = items.filter(x => x.done_at).length;
+    const big = pd && (pd.phase === 'fl' || /full.?length|\bfl\b|review/i.test(pd.type || ''));
+    cells.push(h('button', { class: 'cal-cell' + (d.getMonth() !== m - 1 ? ' out' : '') + (ds === today ? ' today' : '') + (ds === CAL.sel ? ' sel' : '') + (big ? ' big' : ''),
+      'data-date': ds, onclick: () => { CAL.sel = ds; go('calendar'); } },
+      h('div', { class: 'cal-num' }, String(d.getDate())),
+      pd?.type ? h('div', { class: 'tag phase-' + (pd.phase || 'other') }, pd.type) : null,
+      items.slice(0, 3).map(x => h('div', { class: 'cal-chip cat-' + x.cat + (x.done_at ? ' done' : '') }, (x.done_at ? '✓ ' : '') + x.label)),
+      items.length > 3 ? h('div', { class: 'cal-more' }, `+${items.length - 3} more`) : null,
+      items.length ? h('div', { class: 'cal-prog' }, `${done}/${items.length}`) : null));
+  }
+  const sd = byDate[CAL.sel];
+  const detail = h('div', { class: 'card', 'data-testid': 'cal-day' },
+    h('div', { class: 'row between' }, h('h3', {}, fmtDate(CAL.sel)), sd?.type ? h('span', { class: 'tag phase-' + (sd.phase || 'other') }, sd.type) : null),
+    sd?.note ? h('p', { class: 'sub' }, sd.note) : null,
+    sd?.items?.length ? h('div', {}, sd.items.map(it => planItemRow(it))) : h('div', { class: 'empty' }, 'Nothing planned this day.'));
+  const label = first.toLocaleString(undefined, { month: 'long', year: 'numeric' });
+  return page('Calendar', null, days.length ? 'Tap a day to see and tick its tasks.' : 'No plan imported yet. Settings → Import your plan.',
+    h('div', { class: 'row between cal-nav' }, h('button', { class: 'ghost', onclick: () => shift(-1) }, '‹'), h('h2', {}, label),
+      h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: () => { CAL.ym = today.slice(0, 7); CAL.sel = today; go('calendar'); } }, 'Today'), h('button', { class: 'ghost', onclick: () => shift(1) }, '›'))),
+    h('div', { class: 'cal-grid' }, ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(w => h('div', { class: 'cal-dow' }, w)), cells),
+    detail);
 };
-VIEWS['schedule-all'] = async () => page('Daily Schedule', null, 'Every day of your plan.', scheduleList(await api('/plan/schedule')));
-function scheduleList(days) {
-  return h('div', {}, days.map(d => h('div', { class: 'card', style: { marginBottom: '10px' } },
-    h('div', { class: 'row between' }, h('b', {}, `${d.dow || ''}${d.dow ? ', ' : ''}${fmtDate(d.date)}`), d.type ? h('span', { class: 'tag phase-' + (d.phase || 'other') }, d.type) : null),
-    h('div', { class: 'chips', style: { marginTop: '8px' } }, d.items.map(i => h('span', { class: 'tag cat-' + i.cat + (i.done_at ? ' good' : ''), title: i.done_at ? 'done' : '' }, (i.done_at ? '✓ ' : '') + i.label))))));
-}
 
 // ---------- Strategies ----------
 const NOTE_LABEL = { cars: 'CARS', cp: 'C/P', bb: 'B/B', ps: 'P/S', general: 'General / Test day' };
