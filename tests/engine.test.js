@@ -325,3 +325,14 @@ test('tracker report: session labels, most-missed topics and cross-exam categori
   assert.ok(r.sessions.includes('BP FL1'));
   assert.equal(r.log.length, 3);
 });
+
+test('tracker log carries what I said for each question (answers + reasoning sections)', async () => {
+  const { trackerReport } = await import('../server/engine/tracker.js');
+  const db = fresh();
+  const qid = db.prepare("INSERT INTO question_record (source, external_id, section, topic_label, stem_note, created_at) VALUES ('uworld', 'u1', 'BB', 'Enzymes', 'Km question summary', '2026-12-01') RETURNING id").get().id;
+  db.prepare("INSERT INTO question_attempt (question_id, attempted_at, correct, confidence, seconds, my_answer, correct_answer, reasoning) VALUES (?, '2026-12-01T10:00:00Z', 0, 2, 90, 'B', 'C', ?)")
+    .run(qid, 'My reasoning: Km goes up\nReasoning gap: mixed Km and Vmax\nAAMC logic: competitive keeps Vmax\n528 move: check the y-intercept');
+  const e = trackerReport(db).log[0];
+  assert.equal(e.my_answer, 'B'); assert.equal(e.correct_answer, 'C'); assert.equal(e.summary, 'Km question summary'); assert.equal(e.confidence, 2);
+  assert.deepEqual(e.responses, { mine: 'Km goes up', gap: 'mixed Km and Vmax', aamc: 'competitive keeps Vmax', move: 'check the y-intercept' });
+});

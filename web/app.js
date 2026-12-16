@@ -42,7 +42,7 @@ const INFO = {
   strategies: ['Strategies', 'Timing grids and targeted advice imported from your Command Center file, and your own notes per section. Notes are stored in the app, sync between devices, and are written to your Obsidian vault.'],
   arsenal: ['Your arsenal', 'The resources, decks and links from your Command Center file. Progress is derived, never typed: planned tasks checked off (matched to each resource by name and dates) and questions you logged here. Pace is what is left divided by days until access ends. Links are only checked for obvious placeholders; the app never opens them, so none is ever shown as confirmed working.'],
   resources: ['Resource bank', 'Each resource you own, most urgent first: items left, percent done, days until access ends and the daily pace needed. "Done" is the count you enter (type a number and press Update; negative undoes). "Logged here" counts questions you recorded in this app under that source since the start date, shown separately so you can see the gap.'],
-  missed: ['Question review', 'Every question lands here: misses, guesses, and clean correct answers. Correct answers get a 528 tune-up (mindset, strategy, time) and resolve once you write one. Misses and guesses get a full diagnosis: what was tested, why you missed it, the corrected understanding, and error types. It is only marked resolved after you later answer the same concept correctly with confidence on a different day. Reading the explanation is not enough.'],
+  missed: ['Question analytics', 'Your stats and, for every question you logged (mostly from the extension), what you said: your answer vs the key, confidence, time, and your reasoning, gap, AAMC logic and 528 move. The fix queue underneath holds misses still to resolve. Every question lands there: misses, guesses, and clean correct answers. Correct answers get a 528 tune-up (mindset, strategy, time) and resolve once you write one. Misses and guesses get a full diagnosis: what was tested, why you missed it, the corrected understanding, and error types. It is only marked resolved after you later answer the same concept correctly with confidence on a different day. Reading the explanation is not enough.'],
   blind: ['Blind review', 'Before checking the answer, re-answer the question untimed. If you get it right on blind review, the issue was likely timing or test conditions; if not, it is a knowledge or reasoning gap.'],
   patterns: ['Error patterns', 'Counts of your error categories in the last 60 days, and concepts you have missed more than once. This is what the planner uses to pick remediation.'],
   practice: ['Practice exams', 'Build a timed or untimed set from your verified original questions (each was solved blind by a second model). Timed sets use the real MCAT pace scaled to your set size: 95 min per 59 science questions, 90 min per 53 CARS. The answer key stays on the server until you finish. Cross out choices, flag questions, rate your confidence, and highlight passage text (highlights are kept only with that set). Finishing logs every answered question as an attempt, so misses and guesses go to Missed Questions.'],
@@ -73,7 +73,7 @@ function modal(title, ...body) {
 // ---------- routing ----------
 const ROUTES = [
   ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['calendar', 'Calendar', '▦'], ['tutor', 'AI Tutor', '✦'], ['practice', 'Practice Exams', '◴'],
-  ['missed', 'Question Review', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
+  ['missed', 'Question Analytics', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
   ['strategies', 'Strats', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Analytics', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
 const VIEWS = {};
@@ -214,7 +214,7 @@ VIEWS.dashboard = async () => {
       resourceCard(dash.resources),
       h('div', { class: 'card c4' }, h('h2', {}, 'Study activity'), h('div', { class: 'stat' }, Math.round(dash.study_minutes / 60 * 10) / 10, h('small', {}, 'focus hours')),
         h('div', { class: 'muted' }, `${s.xp} XP · ${dash.concepts_tested}/${dash.concepts_total} concepts practiced`)),
-      h('div', { class: 'card c4' }, h('h2', {}, 'Open misses', info('missed')), h('div', { class: 'stat' }, dash.open_missed), h('a', { href: '#missed' }, 'Review now')),
+      h('div', { class: 'card c4' }, h('h2', {}, 'Open misses', info('missed')), h('div', { class: 'stat' }, dash.open_missed), h('a', { href: '#missed' }, 'Open analytics')),
       h('div', { class: 'card c4' }, h('h2', {}, 'Top error types', h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: 400, fontFamily: 'Inter' } }, 'last 60 days'), info('patterns')), dash.patterns.byCategory.length ? bars(dash.patterns.byCategory.slice(0, 4).map(x => ({ label: x.category.replace(/_/g, ' '), value: x.n, frac: x.n / dash.patterns.byCategory[0].n }))) : h('div', { class: 'empty' }, 'No classified errors yet.')),
     ));
 };
@@ -655,7 +655,7 @@ const coachFor = cats => { const list = (cats.length ? cats : ['conceptual_misun
   return { mindset: list.map(c => COACH_528[c][0]).join(' '), logic: list.map(c => COACH_528[c][1]).join(' ') }; };
 
 VIEWS.missed = async () => {
-  const [items, pat, parts] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts()]);
+  const [items, pat, parts, trk] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts(), api('/tracker')]);
   const all = await api('/missed?archived=0');
   const older = all.filter(i => !items.some(x => x.id === i.id));
   openMissed = items.filter(i => i.status === 'open').length; renderNav();
@@ -673,8 +673,11 @@ VIEWS.missed = async () => {
   for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${s ? items.filter(i => i.status === s).length : items.length})`));
   draw(openMissed ? 'open' : '');
   const fold = (title, body, open) => h('details', { class: 'card', open: !!open, style: { marginBottom: '10px' } }, h('summary', {}, h('b', {}, title)), body);
-  return page('Question Review', 'missed', 'Every question from the last 3 days: misses, guesses and correct answers. Correct ones can still get faster or cleaner. The extension fills in the details; you add your mindset, whether you guessed, and your logic. Then fix it: review the topic or make the card.',
-    h('div', { class: 'grid' },
+  return page('Question Analytics', 'missed', 'Your stats, and what you said on every question you logged. The extension fills these in; nothing here is typed by the app.',
+    trackerStats(trk),
+    h('h2', { style: { margin: '18px 0 8px' } }, 'What you said, question by question'), answerLog(trk.log),
+    h('details', { class: 'review-queue', open: !!openMissed, style: { marginTop: '18px' } }, h('summary', {}, h('b', {}, `Fix queue: last 3 days (${openMissed} open)`)),
+    h('div', { class: 'grid', style: { marginTop: '10px' } },
       h('div', { class: 'c8' }, kindBar, h('div', { class: 'row between', style: { marginBottom: '8px' } }, filter, clearBtn), listEl),
       h('div', { class: 'c4' },
         fold('Log a question manually', parts.logForm),
@@ -682,9 +685,40 @@ VIEWS.missed = async () => {
           pat.byCategory.length ? bars(pat.byCategory.map(x => ({ label: x.category.replace(/_/g, ' '), value: x.n, frac: x.n / pat.byCategory[0].n }))) : h('div', { class: 'empty' }, 'None yet'),
           h('h3', {}, 'Recurring concepts'), pat.recurringConcepts.length ? pat.recurringConcepts.map(r => h('div', { class: 'row between' }, h('span', {}, r.name), h('span', { class: 'muted' }, `${r.misses} misses · ${r.resolved} resolved`))) : h('div', { class: 'empty' }, 'None yet'),
           h('h3', {}, 'Blind review', info('blind')), h('div', {}, pat.blindReview.reviewed ? `${pat.blindReview.corrected}/${pat.blindReview.reviewed} corrected on blind review` : 'Not used yet'))),
-        fold('Original practice questions', parts.gen))));
+        fold('Original practice questions', parts.gen)))));
 };
 VIEWS.questions = VIEWS.missed;
+function trackerStats(t) {
+  const T = t.totals, sec = x => x == null ? '—' : `${Math.round(x)}s`;
+  const tbl = (cols, rows) => rows.length ? h('table', {}, h('tr', {}, ...cols.map(c => h('th', {}, c[0]))), ...rows.slice(0, 10).map(r => h('tr', {}, ...cols.map(c => h('td', {}, c[1](r)))))) : h('div', { class: 'empty' }, 'Not enough logged yet');
+  const topicCols = [['#', r => r.rank], ['Topic', r => r.topic], ['Sec', r => r.section || ''], ['Seen', r => r.seen], ['Missed', r => r.missed], ['% correct', r => pct(r.pct_correct)], ['Priority', r => r.priority]];
+  return h('div', { class: 'grid' },
+    ...[['Logged', T.logged], ['% correct', pct(T.pct_correct)], ['Guess rate', pct(T.guess_rate)], ['Avg time', sec(T.avg_seconds)]].map(([l, v]) => h('div', { class: 'card c3' }, h('h2', {}, l), h('div', { class: 'stat' }, v))),
+    h('div', { class: 'card c6' }, h('h2', {}, 'Most missed topics'), tbl(topicCols, t.most_missed)),
+    h('div', { class: 'card c6' }, h('h2', {}, 'Lowest accuracy (seen 2+)'), tbl(topicCols, t.lowest_accuracy)),
+    h('div', { class: 'card c12', style: { overflowX: 'auto' } }, h('h2', {}, 'Cross-exam patterns'), h('p', { class: 'muted' }, 'Misses by error category per session. Bold = showed up 3+ sessions in a row.'),
+      t.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...t.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
+        ...t.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, c.category.replace(/_/g, ' ')), ...t.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total)))) : h('div', { class: 'empty' }, 'No misses logged yet')));
+}
+function answerLog(log) {
+  if (!log.length) return h('div', { class: 'empty' }, 'Nothing logged yet. Do questions with the extension open and they show up here.');
+  const listEl = h('div', {}), bar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
+  const RES = { Y: ['Correct', 'var(--good, #2a9d6a)'], N: ['Wrong', 'var(--bad, #d64545)'], G: ['Guessed', 'var(--warn, #c98a1b)'] };
+  const LBL = [['mine', 'My reasoning'], ['gap', 'Reasoning gap'], ['aamc', 'AAMC logic'], ['move', '528 move']];
+  const row = e => h('details', { class: 'card', style: { marginBottom: '8px' } },
+    h('summary', { class: 'row between' }, h('span', {}, h('b', { style: { color: RES[e.result][1] } }, RES[e.result][0]), ` · ${e.topic || 'No topic'}`, e.section ? ` · ${e.section}` : ''),
+      h('span', { class: 'muted' }, `${e.session} · ${String(e.date).slice(0, 10)}`)),
+    h('div', { style: { marginTop: '8px' } },
+      e.summary ? h('p', { class: 'muted' }, e.summary) : null,
+      h('div', { class: 'row', style: { gap: '16px', flexWrap: 'wrap' } }, h('span', {}, `My answer: ${e.my_answer || '—'}`), h('span', {}, `Key: ${e.correct_answer || '—'}`),
+        h('span', {}, `Confidence: ${e.confidence ?? '—'}/4`), h('span', {}, `Time: ${e.seconds ? e.seconds + 's' : '—'}`), e.category ? h('span', {}, `Error: ${e.category.replace(/_/g, ' ')}`) : null),
+      ...LBL.filter(([k]) => e.responses?.[k]).map(([k, l]) => h('div', { style: { marginTop: '8px' } }, h('b', {}, l), h('div', { style: { whiteSpace: 'pre-wrap' } }, e.responses[k]))),
+      LBL.some(([k]) => e.responses?.[k]) ? null : h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No reasoning written for this one.')));
+  const draw = f => { bar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.f === f)); const shown = log.filter(e => !f || e.result === f); listEl.replaceChildren(...shown.map(row), shown.length ? '' : h('div', { class: 'empty' }, 'Nothing in this filter.')); };
+  for (const [f, l] of [['', 'All'], ['N', 'Wrong'], ['G', 'Guessed'], ['Y', 'Correct']]) bar.append(h('span', { class: 'chip', 'data-f': f, role: 'button', tabindex: 0, onclick: () => draw(f) }, `${l} (${f ? log.filter(e => e.result === f).length : log.length})`));
+  draw('');
+  return h('div', {}, bar, listEl);
+}
 function tuneUpCard(m) {
   const f = (k, label, ph, v) => h('div', {}, h('label', {}, label), h('textarea', { 'data-k': k, placeholder: ph }, v ?? m[k] ?? ''));
   const done = m.status === 'resolved';
@@ -1655,7 +1689,7 @@ const TOUR = [
   ['nav-missions', 'Daily missions', 'Your plan for today, rebuilt from your data with a reason for every task.', 'dashboard'],
   ['tutor', 'AI tutor', 'Ask anything from any screen. It knows where you are and what you struggle with.', 'dashboard'],
   ['nav-questions', 'Question Lab', 'Log every practice question with confidence. This is what makes the system smart.', 'dashboard'],
-  ['nav-missed', 'Question review', 'Diagnose misses here. They resolve only when you prove it later.', 'dashboard'],
+  ['nav-missed', 'Question analytics', 'Your stats and what you said on every question. Misses still to fix sit in the queue below.', 'dashboard'],
   ['nav-anki', 'Anki', 'Sync review history to measure real retention.', 'dashboard'],
   ['nav-strategies', 'Strategies', 'Timing, advice and your own notes per section. The Dashboard shows Your arsenal: resources, expiry countdowns and derived progress.', 'dashboard'],
   ['nav-obsidian', 'Obsidian', 'Your permanent knowledge vault, searchable by you and the tutor.', 'dashboard'],

@@ -5,12 +5,23 @@ export function sessionLabel(source, externalId) {
   return m ? m[1] : String(source || 'manual').toUpperCase();
 }
 function rows(db) {
-  return db.prepare(`SELECT a.id, a.attempted_at, a.correct, a.seconds, a.confidence, q.source, q.external_id, q.section,
+  return db.prepare(`SELECT a.id, a.attempted_at, a.correct, a.seconds, a.confidence, a.my_answer, a.correct_answer, a.reasoning, q.stem_note, q.source, q.external_id, q.section,
       coalesce(nullif(trim(q.topic_label),''), c.name, t.name) topic, mr.guessed,
       (SELECT group_concat(category, ', ') FROM error_classification e WHERE e.missed_id = mr.id) cats
     FROM question_attempt a JOIN question_record q ON q.id = a.question_id
     LEFT JOIN concept c ON c.id = q.concept_id LEFT JOIN topic t ON t.id = coalesce(q.topic_id, c.topic_id)
     LEFT JOIN missed_review mr ON mr.attempt_id = a.id ORDER BY a.attempted_at, a.id`).all();
+}
+const LABELS = [['mine', 'My reasoning'], ['gap', 'Reasoning gap'], ['aamc', 'AAMC logic'], ['move', '528 move']];
+export function parseReasoning(text) {
+  const out = {}; if (!text) return out;
+  const re = new RegExp(`^(${LABELS.map(l => l[1]).join('|')}):\\s*`, 'i'); let cur = 'mine';
+  for (const line of String(text).split('\n')) {
+    const m = re.exec(line);
+    if (m) { cur = LABELS.find(l => l[1].toLowerCase() === m[1].toLowerCase())[0]; line.slice(m[0].length) && (out[cur] = ((out[cur] ? out[cur] + '\n' : '') + line.slice(m[0].length))); }
+    else if (line.trim()) out[cur] = (out[cur] ? out[cur] + '\n' : '') + line;
+  }
+  return out;
 }
 const priority = (missed, pct) => missed >= 3 || (pct < 0.5 && missed >= 2) ? 'High' : missed >= 2 || pct < 0.7 ? 'Medium' : 'Low';
 export function trackerReport(db) {
@@ -38,7 +49,8 @@ export function trackerReport(db) {
     .map(c => ({ category: c, total: Object.values(grid[c]).reduce((x, y) => x + y, 0), by_session: grid[c],
       streak: Math.max(0, ...sessions.map((_, i) => { let n = 0; while (i + n < sessions.length && grid[c][sessions[i + n]]) n++; return n; })) }));
   const log = all.slice(-200).reverse().map(r => ({ id: r.id, date: r.attempted_at, session: sessionLabel(r.source, r.external_id), section: r.section, topic: r.topic,
-    result: r.correct ? 'Y' : (r.guessed === 1 || r.confidence === 1) ? 'G' : 'N', seconds: r.seconds, category: r.correct ? null : r.cats || null }));
+    result: r.correct ? 'Y' : (r.guessed === 1 || r.confidence === 1) ? 'G' : 'N', seconds: r.seconds, category: r.correct ? null : r.cats || null,
+    confidence: r.confidence, my_answer: r.my_answer, correct_answer: r.correct_answer, summary: r.stem_note, responses: parseReasoning(r.reasoning) }));
   return { totals: { logged: n, pct_correct: n ? k / n : null, guess_rate: n ? guesses / n : null,
       avg_seconds: (() => { const t = all.filter(r => r.seconds > 0); return t.length ? t.reduce((s, r) => s + r.seconds, 0) / t.length : null; })() },
     most_missed, lowest_accuracy, sessions, categories, log };

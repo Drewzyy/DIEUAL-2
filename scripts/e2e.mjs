@@ -27,7 +27,7 @@ const base = `http://127.0.0.1:${app.server.address().port}`;
 const browser = await chromium.launch();
 const errors = [];
 let passed = 0;
-const NAV_RENAMED = { 'Question Lab': 'Question Review', 'Missed Questions': 'Question Review', 'Strategies': 'Strats' };
+const NAV_RENAMED = { 'Question Lab': 'Question Analytics', 'Missed Questions': 'Question Analytics', 'Question Review': 'Question Analytics', 'Strategies': 'Strats' };
 async function nav(pg, label) {
   label = NAV_RENAMED[label] || label;
   const link = pg.locator('nav a', { hasText: label }).first();
@@ -112,6 +112,7 @@ try {
 
   await step('log a confident miss and a correct attempt', async () => {
     await nav(page, 'Question Review');
+    if (!(await page.locator('details.review-queue').evaluate(d => d.open))) await page.click('details.review-queue > summary');
     await page.click('summary:has-text("Log a question manually")');
     await page.selectOption('#l-concept', 'enzyme-inhibition');
     await page.selectOption('#l-correct', '0'); await page.selectOption('#l-conf', '4');
@@ -128,7 +129,7 @@ try {
 
   await step('diagnose the miss in Missed Questions', async () => {
     await nav(page, 'Missed Questions');
-    await page.click('text=Enzyme inhibition');
+    await page.click('details.review-queue >> text=Enzyme inhibition');
     await page.fill('[data-k=why_wrong]', 'Mixed up competitive and noncompetitive');
     await page.fill('[data-k=corrected_understanding]', 'Competitive: Km up, Vmax unchanged');
     await page.screenshot({ path: `${shots}/04-missed.png` });
