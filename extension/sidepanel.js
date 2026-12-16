@@ -121,7 +121,7 @@ async function scanOnce(force) {
   const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
   const m = SITES.find(([re]) => re.test(snap.host));
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('logq').textContent = 'Log attempt'; guessConcept(); }
+  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
@@ -190,7 +190,7 @@ function renderDetail(s) {
 }
 
 function setLetter(id, v) { pick[id] = v || ''; for (const x of $(id).children) x.classList.toggle('on', x.dataset.v === pick[id]); }
-const AUTO_FIELDS = ['qid', 'concept', 'secs', 'tags', 'front', 'back', 'gap', 'aamc', 'move528'];
+const AUTO_FIELDS = ['qid', 'concept', 'secs', 'tags', 'front', 'back', 'gap', 'aamc', 'move528', 'qtype', 'aloc', 'wherenote'];
 function clearAuto() { for (const id of AUTO_FIELDS) { $(id).classList.remove('auto'); if (!userTouched[id] && id !== 'tags') $(id).value = ''; } }
 function fill(id, value) { if (userTouched[id] || value == null || value === '') return; if ($(id).value !== String(value)) { $(id).value = value; } $(id).classList.add('auto'); }
 function autofill(s) {
@@ -276,6 +276,7 @@ async function logQuestion() {
     const r = await api('/attempts', { method: 'POST', body: { source: page.source, external_id: $('qid').value.trim() || undefined, concept_id: c?.id,
       correct: pick.result === '1', confidence: +pick.conf, seconds: +$('secs').value || undefined,
       my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, guessed: pick.conf === '1' ? true : undefined, stem_note: q.summary || undefined,
+      question_type: $('qtype').value || undefined, answer_loc: $('aloc').value || undefined, where_note: $('wherenote').value.trim() || undefined,
       topic_label: page.snap?.topic || undefined } });
     q.logged = true; $('logq').textContent = 'Logged ✓';
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
@@ -342,14 +343,20 @@ const ANALYZE_PROMPT = `ANALYSIS_JSON Reply with ONLY a JSON object with exactly
 "gap": where my reasoning most likely slipped, given what I picked, the marked answer and my notes (if I was right, what to double-check);
 "aamc_logic": the reasoning pattern or skill this kind of item is built around and what the right answer must satisfy;
 "move_528": the concrete steps a top scorer takes on an item like this, in order;
+"q_type": exactly one of main_idea, detail, inference, function, strengthen_weaken, apply, tone_attitude, data_interpretation, experimental_design, calculation, recall;
+"answer_loc": exactly one of question_stem, passage_intro, passage_middle, passage_conclusion, figure_or_table, methods, results, outside_knowledge: the part of the passage that practically gave the answer away (outside_knowledge if the passage did not);
+"where_note": one short sentence saying where in the passage the answer was practically given and what cue there points to it, in your own words, no quoting;
 "summary": the key facts of the question and passage I would need to recall it later (what was given, what was asked), paraphrased in at most 3 short sentences.
 Each other value: at most 2 short sentences, in your own words. Do not quote or copy the question, the answer choices or the explanation; describe the reasoning in general terms.`;
+// only values that exist in the dropdown are accepted; anything else from the AI is dropped
+function pick1(v, id) { return typeof v === 'string' && [...$(id).options].some(o => o.value && o.value === v.trim()) ? v.trim() : ''; }
 function parseAnalysis(text) {
   const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
     const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 1200) : '');
-    const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move), summary: f(j.summary) };
+    const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move), summary: f(j.summary),
+      q_type: pick1(j.q_type, 'qtype'), answer_loc: pick1(j.answer_loc, 'aloc'), where_note: f(j.where_note).slice(0, 400) };
     return r.gap || r.aamc_logic || r.move_528 ? r : null;
   } catch { return null; }
 }
@@ -368,9 +375,23 @@ async function analyze(auto) {
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
     if (q !== myQ || page.snap?.stem !== s.stem) return; // moved to another question meanwhile: drop the stale draft
     fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528); q.summary = r.summary;
+    fill('qtype', r.q_type); fill('aloc', r.answer_loc); fill('wherenote', r.where_note); showPatternHint();
     toast(auto === true ? 'Notes drafted. Check them, then hit Log attempt' : 'Drafted: check and edit before logging', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { btns.forEach(b => { b.disabled = false; }); $('analyze').textContent = old; }
 }
+
+// Learned hint: where answers to this question type have sat in your own logged attempts (counts come from the app).
+async function showPatternHint() {
+  const el = $('pathint'), t = $('qtype').value; el.hidden = true;
+  if (!t) return;
+  try {
+    const r = await api('/patterns/answers?q_type=' + encodeURIComponent(t));
+    const g = r.groups[0]; if (!g || $('qtype').value !== t) return;
+    el.textContent = g.tip || `${t.replace(/_/g, ' ')}: ${g.n} located so far, need ${r.min_n} before a pattern shows.`;
+    el.hidden = false;
+  } catch { /* app offline: no hint */ }
+}
+$('qtype').addEventListener('change', showPatternHint);
 
 // ---------- debug detection: structure only, no text ----------
 async function debugDetection() {

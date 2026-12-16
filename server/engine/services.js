@@ -5,6 +5,8 @@ import { nextState, gradeFromAttempt, retrievability, intervalFor } from './fsrs
 export const ERROR_CATEGORIES = ['content_gap', 'retrieval_failure', 'conceptual_misunderstanding', 'passage_comprehension',
   'experimental_reasoning', 'data_interpretation', 'mathematics', 'equation_selection', 'unit_conversion', 'misreading',
   'distractor_selection', 'overthinking', 'timing', 'fatigue', 'carelessness', 'guessing', 'logic_reasoning', 'question_comprehension'];
+export const Q_TYPES = ['main_idea', 'detail', 'inference', 'function', 'strengthen_weaken', 'apply', 'tone_attitude', 'data_interpretation', 'experimental_design', 'calculation', 'recall'];
+export const ANSWER_LOCS = ['question_stem', 'passage_intro', 'passage_middle', 'passage_conclusion', 'figure_or_table', 'methods', 'results', 'outside_knowledge'];
 export const SOURCES = ['aamc', 'uworld', 'blueprint', 'jackwestin', 'khan', 'kaplan', 'princeton', 'generated', 'manual', 'other'];
 
 // Local calendar date: the engine runs on the user's own machine, so "today" is their day, not UTC's.
@@ -91,18 +93,23 @@ export function recordAttempt(db, b) {
   if (b.confidence != null) need([1, 2, 3, 4].includes(+b.confidence), 'confidence must be 1-4');
   if (b.attempted_at) need(!Number.isNaN(Date.parse(b.attempted_at)), 'attempted_at must be a date');
   if (b.concept_id) need(db.prepare('SELECT 1 FROM concept WHERE id=?').get(b.concept_id), 'unknown concept');
+  // unknown labels are dropped, not rejected: they come from an AI draft and must never block logging
+  const qType = Q_TYPES.includes(b.question_type) ? b.question_type : null;
+  const loc = ANSWER_LOCS.includes(b.answer_loc) ? b.answer_loc : null;
+  const whereNote = typeof b.where_note === 'string' && b.where_note.trim() ? b.where_note.trim().slice(0, 400) : null;
   return tx(db, () => {
     let qid;
     if (b.external_id) qid = db.prepare('SELECT id FROM question_record WHERE source=? AND external_id=?').get(b.source, String(b.external_id))?.id;
     const topic = b.concept_id ? db.prepare('SELECT topic_id FROM concept WHERE id=?').get(b.concept_id).topic_id : (b.topic_id || null);
     const section = b.section || (topic ? db.prepare('SELECT section FROM topic WHERE id=?').get(topic)?.section : null);
     if (!qid) qid = Number(db.prepare('INSERT INTO question_record(source,external_id,concept_id,topic_id,section,question_type,stem_note) VALUES (?,?,?,?,?,?,?)')
-      .run(b.source, b.external_id ? String(b.external_id) : null, b.concept_id || null, topic, section, b.question_type || null, b.stem_note ? String(b.stem_note).slice(0, 1000) : null).lastInsertRowid);
-    else if (b.stem_note) db.prepare("UPDATE question_record SET stem_note=? WHERE id=? AND (stem_note IS NULL OR stem_note='')").run(String(b.stem_note).slice(0, 1000), qid);
+      .run(b.source, b.external_id ? String(b.external_id) : null, b.concept_id || null, topic, section, qType, b.stem_note ? String(b.stem_note).slice(0, 1000) : null).lastInsertRowid);
+    else if (qType) db.prepare('UPDATE question_record SET question_type=? WHERE id=? AND question_type IS NULL').run(qType, qid);
+    if (b.stem_note) db.prepare("UPDATE question_record SET stem_note=? WHERE id=? AND (stem_note IS NULL OR stem_note='')").run(String(b.stem_note).slice(0, 1000), qid);
     const at = b.attempted_at || new Date().toISOString();
     const correct = b.correct ? 1 : 0, conf = b.confidence != null ? +b.confidence : null;
-    const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning) VALUES (?,?,?,?,?,?,?,?)')
-      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null).lastInsertRowid);
+    const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning,answer_loc,where_note) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote).lastInsertRowid);
     const q = db.prepare('SELECT concept_id FROM question_record WHERE id=?').get(qid);
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
     // every attempt enters review: misses and guesses get diagnosed, correct answers get a 528 tune-up (mindset, strategy, time)
@@ -330,3 +337,34 @@ export function streakInfo(db, now = new Date()) {
 }
 
 export { today, daysBetween };
+
+// Answer-location patterns: for each section + question type, where in the passage the answer was actually given,
+// counted from logged attempts only. A tip is shown once a type has MIN_N located attempts and one location holds
+// at least 40% of them. Accuracy per location shows whether you already look there.
+const MIN_N = 3;
+export function answerPatterns(db, { q_type, section } = {}) {
+  const rows = db.prepare(`SELECT COALESCE(r.section,'unknown') section, r.question_type q_type, a.answer_loc loc, a.correct, a.where_note, a.attempted_at
+    FROM question_attempt a JOIN question_record r ON r.id=a.question_id
+    WHERE a.answer_loc IS NOT NULL AND r.question_type IS NOT NULL ORDER BY a.attempted_at DESC`).all()
+    .filter(r => (!q_type || r.q_type === q_type) && (!section || r.section === section));
+  const groups = new Map();
+  for (const r of rows) {
+    const k = `${r.section}|${r.q_type}`;
+    if (!groups.has(k)) groups.set(k, { section: r.section, q_type: r.q_type, n: 0, correct: 0, locs: {} });
+    const g = groups.get(k); g.n++; g.correct += r.correct;
+    const l = g.locs[r.loc] ??= { loc: r.loc, n: 0, correct: 0, notes: [] };
+    l.n++; l.correct += r.correct; if (r.where_note && l.notes.length < 3) l.notes.push(r.where_note);
+  }
+  const out = [...groups.values()].map(g => {
+    const locs = Object.values(g.locs).map(l => ({ ...l, share: l.n / g.n, accuracy: l.correct / l.n })).sort((a, b) => b.n - a.n);
+    const top = locs[0];
+    let tip = null;
+    if (g.n >= MIN_N && top.share >= 0.4) {
+      tip = `Check the ${top.loc.replace(/_/g, ' ')} first: the answer was there ${top.n}/${g.n} times.`;
+      const weak = locs.find(l => l.n >= 2 && l.accuracy < 0.5);
+      if (weak) tip += ` You miss most when it sits in the ${weak.loc.replace(/_/g, ' ')} (${weak.correct}/${weak.n} right).`;
+    }
+    return { section: g.section, q_type: g.q_type, n: g.n, accuracy: g.correct / g.n, top: top.loc, top_share: top.share, locations: locs, tip, enough: g.n >= MIN_N };
+  }).sort((a, b) => b.n - a.n);
+  return { min_n: MIN_N, located: rows.length, groups: out };
+}

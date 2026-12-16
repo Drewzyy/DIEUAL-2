@@ -655,7 +655,7 @@ const coachFor = cats => { const list = (cats.length ? cats : ['conceptual_misun
   return { mindset: list.map(c => COACH_528[c][0]).join(' '), logic: list.map(c => COACH_528[c][1]).join(' ') }; };
 
 VIEWS.missed = async () => {
-  const [items, pat, parts, trk] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts(), api('/tracker')]);
+  const [items, pat, parts, trk, aloc] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts(), api('/tracker'), api('/patterns/answers')]);
   const all = await api('/missed?archived=0');
   const older = all.filter(i => !items.some(x => x.id === i.id));
   openMissed = items.filter(i => i.status === 'open').length; renderNav();
@@ -675,6 +675,7 @@ VIEWS.missed = async () => {
   const fold = (title, body, open) => h('details', { class: 'card', open: !!open, style: { marginBottom: '10px' } }, h('summary', {}, h('b', {}, title)), body);
   return page('Question Analytics', 'missed', 'Your stats, and what you said on every question you logged. The extension fills these in; nothing here is typed by the app.',
     trackerStats(trk),
+    answerLocations(aloc),
     h('h2', { style: { margin: '18px 0 8px' } }, 'What you said, question by question'), answerLog(trk.log),
     h('details', { class: 'review-queue', open: !!openMissed, style: { marginTop: '18px' } }, h('summary', {}, h('b', {}, `Fix queue: last 3 days (${openMissed} open)`)),
     h('div', { class: 'grid', style: { marginTop: '10px' } },
@@ -699,6 +700,18 @@ function trackerStats(t) {
     h('div', { class: 'card c12', style: { overflowX: 'auto' } }, h('h2', {}, 'Cross-exam patterns'), h('p', { class: 'muted' }, 'Misses by error category per session. Bold = showed up 3+ sessions in a row.'),
       t.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...t.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
         ...t.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, c.category.replace(/_/g, ' ')), ...t.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total)))) : h('div', { class: 'empty' }, 'No misses logged yet')));
+}
+// Where answers sat in the passage, per section + question type. Counts come from attempts logged with the extension.
+function answerLocations(r) {
+  const nice = x => String(x).replace(/_/g, ' ');
+  if (!r.groups.length) return h('div', { class: 'card', style: { marginTop: '12px' } }, h('h2', {}, 'Where the answer was'),
+    h('div', { class: 'empty' }, 'No located answers yet. Hit "Draft the three AI fields" in the extension before logging and it records the question type and where the passage gave the answer.'));
+  return h('div', { class: 'card', style: { marginTop: '12px', overflowX: 'auto' } }, h('h2', {}, 'Where the answer was'),
+    h('p', { class: 'muted' }, `Learned from ${r.located} logged questions. A tip shows once a type has ${r.min_n}+ located.`),
+    h('table', {}, h('tr', {}, ...['Sec', 'Type', 'Seen', '% correct', 'Locations (count, % right)', 'Strategy'].map(x => h('th', {}, x))),
+      ...r.groups.map(g => h('tr', {}, h('td', {}, g.section), h('td', {}, nice(g.q_type)), h('td', {}, g.n), h('td', {}, pct(g.accuracy)),
+        h('td', {}, g.locations.map(l => `${nice(l.loc)} ${l.n} (${pct(l.accuracy)})`).join(' · ')),
+        h('td', {}, g.tip || h('span', { class: 'muted' }, 'Need more data'))))));
 }
 function answerLog(log) {
   if (!log.length) return h('div', { class: 'empty' }, 'Nothing logged yet. Do questions with the extension open and they show up here.');

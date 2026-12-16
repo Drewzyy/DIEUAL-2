@@ -157,6 +157,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/discord/test', async () => { const r = await D.sendTest({ db, dataDir, fetchImpl }); return { ok: r.ok, status: r.status, error: r.message || null, retry_after: r.retry_after ?? null, ...D.state(db, dataDir) }; });
   on('GET', '/api/methods', () => LM.methodReport(db));
   on('GET', '/api/tracker', () => trackerReport(db));
+  on('GET', '/api/patterns/answers', ({ query }) => S.answerPatterns(db, { q_type: query.get('q_type') || undefined, section: query.get('section') || undefined }));
   on('GET', '/api/nav', () => { try { return JSON.parse(getMeta(db, 'nav_layout') || 'null') || { primary: null }; } catch { return { primary: null }; } });
   on('PUT', '/api/nav', ({ body }) => { const p = Array.isArray(body?.primary) ? body.primary.filter(x => typeof x === 'string' && /^[a-z]+$/.test(x)).slice(0, 30) : null; setMeta(db, 'nav_layout', JSON.stringify({ primary: p })); return { primary: p }; });
   on('GET', '/api/arsenal', () => getArsenal(db));

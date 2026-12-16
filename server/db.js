@@ -467,6 +467,11 @@ export const MIGRATIONS = [
   ALTER TABLE missed_review ADD COLUMN strategy_note TEXT;
   ALTER TABLE missed_review ADD COLUMN time_note TEXT;
   `,
+  // 17: where in the passage the answer was given, per attempt (feeds answer-location pattern recognition)
+  `
+  ALTER TABLE question_attempt ADD COLUMN answer_loc TEXT;
+  ALTER TABLE question_attempt ADD COLUMN where_note TEXT;
+  `,
 ];
 
 export function openDb(file) {

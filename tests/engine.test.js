@@ -336,3 +336,21 @@ test('tracker log carries what I said for each question (answers + reasoning sec
   assert.equal(e.my_answer, 'B'); assert.equal(e.correct_answer, 'C'); assert.equal(e.summary, 'Km question summary'); assert.equal(e.confidence, 2);
   assert.deepEqual(e.responses, { mine: 'Km goes up', gap: 'mixed Km and Vmax', aamc: 'competitive keeps Vmax', move: 'check the y-intercept' });
 });
+
+test('answer-location patterns learn where answers sit per question type, from logged attempts only', () => {
+  const db = fresh();
+  const log = (i, loc, correct, extra = {}) => S.recordAttempt(db, { source: 'jackwestin', external_id: `cars${i}`, section: 'CARS', correct, question_type: 'inference', answer_loc: loc, ...extra });
+  log(1, 'passage_conclusion', true, { where_note: 'last paragraph restates the claim' });
+  log(2, 'passage_conclusion', true); log(3, 'passage_conclusion', false); log(4, 'passage_middle', false); log(5, 'passage_middle', false);
+  S.recordAttempt(db, { source: 'jackwestin', external_id: 'x', section: 'CARS', correct: true, question_type: 'not_a_type', answer_loc: 'nowhere' }); // AI junk is dropped, logging still works
+  const p = S.answerPatterns(db);
+  assert.equal(p.located, 5);
+  const g = p.groups.find(x => x.q_type === 'inference' && x.section === 'CARS');
+  assert.equal(g.n, 5); assert.equal(g.top, 'passage_conclusion'); assert.equal(g.locations[0].n, 3);
+  assert.deepEqual(g.locations[0].notes, ['last paragraph restates the claim']);
+  assert.match(g.tip, /passage conclusion first: the answer was there 3\/5/);
+  assert.match(g.tip, /passage middle \(0\/2 right\)/);
+  assert.equal(S.answerPatterns(db, { q_type: 'detail' }).groups.length, 0);
+  const one = fresh(); S.recordAttempt(one, { source: 'manual', correct: true, question_type: 'detail', answer_loc: 'results' });
+  assert.equal(S.answerPatterns(one).groups[0].tip, null); // below the minimum sample: no tip
+});
