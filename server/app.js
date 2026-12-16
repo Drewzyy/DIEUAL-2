@@ -1,6 +1,7 @@
 // HTTP layer for the local intelligence engine. Binds to loopback only; every /api call needs the install token.
 import { motivation } from './engine/motivation.js';
 import http from 'node:http';
+import { trackerReport } from './engine/tracker.js';
 import { installFetchFallback } from './engine/httpFetch.js';
 installFetchFallback(); // jitless (macOS) has no WebAssembly, so the built-in fetch can't run
 import fs from 'node:fs';
@@ -155,6 +156,9 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('DELETE', '/api/discord/url', () => { D.removeWebhookUrl(dataDir); D.saveSettings(db, { enabled: false }); setMeta(db, 'discord_backoff', '{}'); return D.state(db, dataDir); });
   on('POST', '/api/discord/test', async () => { const r = await D.sendTest({ db, dataDir, fetchImpl }); return { ok: r.ok, status: r.status, error: r.message || null, retry_after: r.retry_after ?? null, ...D.state(db, dataDir) }; });
   on('GET', '/api/methods', () => LM.methodReport(db));
+  on('GET', '/api/tracker', () => trackerReport(db));
+  on('GET', '/api/nav', () => { try { return JSON.parse(getMeta(db, 'nav_layout') || 'null') || { primary: null }; } catch { return { primary: null }; } });
+  on('PUT', '/api/nav', ({ body }) => { const p = Array.isArray(body?.primary) ? body.primary.filter(x => typeof x === 'string' && /^[a-z]+$/.test(x)).slice(0, 30) : null; setMeta(db, 'nav_layout', JSON.stringify({ primary: p })); return { primary: p }; });
   on('GET', '/api/arsenal', () => getArsenal(db));
   on('GET', '/api/strategies', () => getStrategies(db));
   on('PUT', '/api/strategies/notes/:key', ({ params, body }) => saveStratNote(db, params.key, body.body));

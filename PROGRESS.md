@@ -301,3 +301,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.25: companion detects subject + chapter (keyword hints), Log tab first, auto-drafts AI notes + paraphrased question summary and auto-logs once graded, auto-makes an Anki card for misses; mindset/guessed fields removed; Draft works without a detected stem.
 - 0.15.26: companion no longer auto-sends; drafts notes on grade, you review and hit Log. Fields stay filled after logging; double-log blocked; missed-question card made on Log. AI note boxes are taller and grow to fit.
 - 0.15.27: Card tab drafts 3 cards from a miss; you edit, Send to Anki or Skip each. Import tab hidden from the companion.
+- 0.15.28: extension drops AI drafts (notes, cards) that finish after you move to the next question, and clears your reasoning on a new question. ChatGPT/Gemini sign-in runs in the background and returns the browser link (no terminal). Tracker report + nav layout API (UI not built yet).

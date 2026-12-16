@@ -55,15 +55,21 @@ test('no fallback for Claude-only calls (argv) and when nothing else is installe
   await assert.rejects(q.run({}), /boom/);
 });
 
-test('login opens a terminal with a constant command, only on request', () => {
+const fakeKid = (text) => { const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {}; setTimeout(() => c.stdout.emit('data', text), 5); return c; };
+
+test('login runs the sign-in in the background (no terminal) and returns the browser link', async () => {
   const calls = [];
-  const p = createProviders({ claude: {}, env: { HOME: '/h', PATH: '' }, platform: 'darwin', exists: p => p === '/usr/local/bin/codex' });
-  const r = p.login('codex', { launch: (cmd, args) => { calls.push([cmd, args]); return { unref() {} }; } });
-  assert.equal(r.started, true);
-  assert.equal(calls[0][0], 'osascript');
-  assert.match(calls[0][1][1], /\/usr\/local\/bin\/codex login/);
-  assert.match(calls[0][1][1], /unset NODE_OPTIONS; /);
-  assert.throws(() => p.login('gemini', { launch: () => {} }), /not installed/);
+  const p = createProviders({ claude: {}, env: { HOME: '/h', PATH: '' }, platform: 'darwin', exists: p => p === '/usr/local/bin/codex' || p === '/usr/local/bin/gemini' });
+  const r = await p.login('codex', { launch: (cmd, args, o) => { calls.push([cmd, args, o]); return fakeKid('Open https://auth.openai.com/oauth/authorize?x=1 to sign in'); } });
+  assert.equal(calls[0][0], '/usr/local/bin/codex');
+  assert.deepEqual(calls[0][1], ['login']);
+  assert.equal(r.url, 'https://auth.openai.com/oauth/authorize?x=1');
+  const g = await p.login('gemini', { launch: (cmd, args, o) => { calls.push([cmd, args, o]); return fakeKid('go to https://accounts.google.com/o/oauth2/v2/auth?y=2 now'); } });
+  assert.equal(g.url, 'https://accounts.google.com/o/oauth2/v2/auth?y=2');
+  assert.equal(calls[1][2].env.GOOGLE_GENAI_USE_GCA, 'true');
+  assert.ok(!calls.some(c => /osascript|cmd\.exe|terminal/.test(c[0])));
+  const q = createProviders({ claude: {}, env: { HOME: '/h', PATH: '' }, platform: 'darwin', exists: () => false });
+  assert.throws(() => q.login('gemini', { launch: () => {} }), /not installed/);
   assert.throws(() => p.login('evil'), /unknown/);
 });
 
@@ -95,12 +101,12 @@ test('keylessEnv removes only --jitless and keeps the user\'s other NODE_OPTIONS
   assert.equal('NODE_OPTIONS' in keylessEnv({ PATH: '/bin' }), false);
 });
 
-test('login on Windows and Linux passes the injected env without --jitless or keys', () => {
+test('login on Windows and Linux passes the injected env without --jitless or keys', async () => {
   for (const platform of ['win32', 'linux']) {
     const opts = [];
     const env = { HOME: '/h', PATH: '/usr/local/bin', Path: 'C:\\bin', NODE_OPTIONS: '--jitless', GEMINI_API_KEY: 'k', MARK: 'injected' };
     const p = createProviders({ claude: {}, env, platform, exists: f => /gemini(\.exe)?$/.test(f) });
-    p.login('gemini', { launch: (cmd, args, o) => { opts.push(o); return { unref() {} }; } });
+    await p.login('gemini', { launch: (cmd, args, o) => { opts.push(o); return fakeKid('https://accounts.google.com/a'); } });
     assert.equal(opts[0].env.MARK, 'injected');
     assert.equal(opts[0].env.NODE_OPTIONS, undefined);
     assert.equal(opts[0].env.GEMINI_API_KEY, undefined);

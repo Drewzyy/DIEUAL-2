@@ -125,7 +125,7 @@ export function createProviders({ claude, env = process.env, platform = process.
     for (const n of ORDER.slice(1)) { const installed = !!find(n); providers.push({ name: n, label: PROVIDERS[n].label, installed, signed_in: installed && hasLogin(n, { env, exists }) }); }
     return { ...c, providers, last_used: last, preferred: getPrefer() || 'claude', any_ready: providers.some(p => p.signed_in) };
   }
-  /** Opens a terminal window running the provider's own sign-in (it opens the browser popup). Constant command only. */
+  /** Starts the provider's own browser sign-in. Constant command only; nothing from the request reaches the command line. */
   function login(name, { launch = spawnImpl } = {}) {
     if (!PROVIDERS[name]) throw err('bad_provider', 'unknown provider');
     // Claude: no terminal. Runs `claude auth login` in the background; it opens the browser and we return the link too.
@@ -133,13 +133,29 @@ export function createProviders({ claude, env = process.env, platform = process.
     const cli = name === 'claude' ? (find('claude') || { bin: 'claude' }) : find(name);
     if (!cli) throw err('not_installed', `${PROVIDERS[name].label} CLI is not installed on this computer`);
     if (/["'`$%!&|;<>\r\n]/.test(cli.bin)) throw err('cli_error', 'CLI path has characters that cannot be passed safely');
-    const cmd = [cli.bin, ...PROVIDERS[name].login].join(' ');
-    let c; const childEnv = keylessEnv(env);
-    if (platform === 'darwin') c = launch('osascript', ['-e', `tell application "Terminal" to do script "unset NODE_OPTIONS; ${cmd}"`, '-e', 'tell application "Terminal" to activate'], { detached: true, stdio: 'ignore', env: childEnv });
-    else if (platform === 'win32') c = launch('cmd.exe', ['/c', 'start', '""', 'cmd', '/k', cmd], { detached: true, stdio: 'ignore', windowsHide: false, env: childEnv });
-    else c = launch('x-terminal-emulator', ['-e', cmd], { detached: true, stdio: 'ignore', env: childEnv });
-    c?.on?.('error', () => {}); c?.unref?.();
-    return { started: true, provider: name, hint: name === 'claude' ? 'In the window, type /login and pick your Claude account.' : name === 'gemini' ? 'In the window, choose "Login with Google".' : 'Your browser opens the ChatGPT sign-in.' };
+    return browserLogin(name, cli, launch);
+  }
+  const loginKids = {};
+  /** No terminal: runs the provider's own sign-in in the background. It opens the browser (Google account for Gemini,
+   * ChatGPT account for Codex) and we hand back the link it prints in case the browser does not open. Killed after 10 min. */
+  function browserLogin(name, cli, launch, waitMs = 8000) {
+    try { loginKids[name]?.kill('SIGKILL'); } catch {}
+    const args = name === 'codex' ? ['login'] : ['-m', CHEAP.gemini, '-p', 'Reply with OK.'];
+    const childEnv = { ...keylessEnv(env), ...(name === 'gemini' ? { GOOGLE_GENAI_USE_GCA: 'true' } : {}) }; // Gemini: "Login with Google"
+    const urlRe = name === 'codex' ? /https:\/\/auth\.openai\.com\/\S+/ : /https:\/\/accounts\.google\.com\/\S+/;
+    const hint = name === 'codex' ? 'Sign in with your ChatGPT account in your browser. If it did not open, use the link.' : 'Pick your Google account in your browser. If it did not open, use the link.';
+    return new Promise((resolve, reject) => {
+      let out = '', done = false, c;
+      const fin = v => { if (!done) { done = true; clearTimeout(t); resolve({ provider: name, hint, ...v }); } };
+      const t = setTimeout(() => fin({ started: true, url: null }), waitMs);
+      try { c = loginKids[name] = launch(cli.bin, args, { env: childEnv, shell: !!cli.shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+      catch (e) { clearTimeout(t); return reject(err('not_installed', e.message)); }
+      const kill = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} }, 10 * 60_000); kill.unref?.();
+      const onData = d => { out += d; const m = out.match(urlRe); if (m) fin({ started: true, url: m[0] }); };
+      c.stdout?.on('data', onData); c.stderr?.on('data', onData);
+      c.on('error', e => { clearTimeout(t); if (!done) { done = true; reject(err(e.code === 'ENOENT' ? 'not_installed' : 'cli_error', e.message)); } });
+      c.on('close', () => { clearTimeout(kill); if (loginKids[name] === c) delete loginKids[name]; fin({ started: true, url: null, finished: true }); });
+    });
   }
   return { run, status, login };
 }

@@ -118,10 +118,10 @@ async function scanOnce(force) {
   if (!snap) return;
   const sig = [snap.url, snap.kind, snap.length, snap.chosen, snap.correct, snap.qid, snap.selection.length].join('|');
   if (!force && sig === page.sig) return;
-  const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url;
+  const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
   const m = SITES.find(([re]) => re.test(snap.host));
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('logq').textContent = 'Log attempt'; guessConcept(); }
+  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('logq').textContent = 'Log attempt'; guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
@@ -357,6 +357,7 @@ async function analyze(auto) {
   const s = page.snap;
   if (!s || !(s.stem || s.passage || s.explanation || Object.keys(s.choices || {}).length || s.text)) return auto === true || toast('Open a question first', 'bad');
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
+  const myQ = q; // drafts belong to this question only
   const reason = $('reason').value.trim();
   const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [pageContext(), reason && `Student's own reasoning: ${reason}`].filter(Boolean).join('\n').slice(0, 3900) };
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
@@ -365,7 +366,7 @@ async function analyze(auto) {
   try {
     const r = parseAnalysis((await streamTutor(ANALYZE_PROMPT, ctx)).text);
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
-    if (page.snap?.stem !== s.stem) return; // moved to another question meanwhile
+    if (q !== myQ || page.snap?.stem !== s.stem) return; // moved to another question meanwhile: drop the stale draft
     fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528); q.summary = r.summary;
     toast(auto === true ? 'Notes drafted. Check them, then hit Log attempt' : 'Drafted: check and edit before logging', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { btns.forEach(b => { b.disabled = false; }); $('analyze').textContent = old; }
@@ -493,7 +494,7 @@ async function genCards() {
   const s = page.snap;
   if (!s || !(s.stem || s.explanation || s.text)) return toast('Open a question first', 'bad');
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
-  q.cardsMade = true;
+  q.cardsMade = true; const myQ = q;
   const box = $('cardpicks'), b = $('gencards'); box.textContent = ''; b.disabled = true; b.textContent = 'Drafting cards…';
   try {
     const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [pageContext(), $('gap').value && `My reasoning gap: ${$('gap').value}`].filter(Boolean).join('\n').slice(0, 3900) };
@@ -502,6 +503,7 @@ async function genCards() {
     let cards = [];
     try { cards = JSON.parse(/\{[\s\S]*\}/.exec(text)[0]).cards || []; } catch {}
     cards = cards.filter(c => c && typeof c.front === 'string' && typeof c.back === 'string' && c.front.trim() && c.back.trim()).slice(0, 5);
+    if (q !== myQ) return; // moved to another question meanwhile
     if (!cards.length) throw new Error('The AI did not return any cards. Try again.');
     for (const c of cards) {
       const d = el('div', 'cardpick');

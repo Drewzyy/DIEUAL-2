@@ -306,3 +306,22 @@ test('attempt stores a paraphrased question summary and fills it on a repeat if 
   S.recordAttempt(db, { source: 'uworld', external_id: 'q1', correct: true, stem_note: 'other' });
   assert.equal(db.prepare("SELECT stem_note FROM question_record WHERE external_id='q1'").get().stem_note, 'Half-life of an isotope given decay data');
 });
+
+test('tracker report: session labels, most-missed topics and cross-exam categories come from stored attempts', async () => {
+  const { trackerReport, sessionLabel } = await import('../server/engine/tracker.js');
+  assert.equal(sessionLabel('bp', 'BP FL1 2026-06-28 b1 q1'), 'BP FL1');
+  assert.equal(sessionLabel('uworld', 'x'), 'UWORLD');
+  const db = fresh();
+  const empty = trackerReport(db);
+  assert.equal(empty.totals.logged, 0);
+  assert.deepEqual(empty.most_missed, []);
+  const q = db.prepare("INSERT INTO question_record (source, external_id, section, topic_label, created_at) VALUES ('bp', ?, 'CP', 'Enzymes', '2026-06-28') RETURNING id");
+  const a = db.prepare("INSERT INTO question_attempt (question_id, attempted_at, correct, confidence, seconds) VALUES (?, '2026-06-28T10:00:00Z', ?, 3, 60)");
+  a.run(q.get('BP FL1 2026-06-28 b1 q1').id, 0); a.run(q.get('BP FL1 2026-06-28 b1 q2').id, 0); a.run(q.get('BP FL1 2026-06-28 b1 q3').id, 1);
+  const r = trackerReport(db);
+  assert.equal(r.totals.logged, 3);
+  assert.equal(r.most_missed[0].topic.toUpperCase(), 'ENZYMES');
+  assert.equal(r.most_missed[0].missed, 2);
+  assert.ok(r.sessions.includes('BP FL1'));
+  assert.equal(r.log.length, 3);
+});
