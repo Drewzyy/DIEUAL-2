@@ -510,7 +510,7 @@ new MutationObserver(fitLong).observe(document.body, { subtree: true, attributes
 setInterval(fitLong, 1000);
 
 // ---------- cards from a miss: AI drafts a few, you keep the ones you like ----------
-const CARDS_PROMPT = 'I missed this question. Write 3 atomic Anki cards that would stop me missing it again, aimed at the exact misconception behind my pick and the key fact or relationship. Keep backs short. Do not copy the question wording. Reply with only JSON: {"cards":[{"front":"...","back":"..."}]}';
+const CARDS_PROMPT = 'I missed this question. Write 5 atomic Anki cards that would stop me missing it again, aimed at the exact misconception behind my pick and the key fact or relationship: 3 basic cards and 2 cloze cards. A cloze card is one sentence stating the key fact with the crucial term(s) hidden as {{c1::term}} (use c2 for a second blank only if it is a separate fact); put a short why in extra. Keep backs short. Do not copy the question wording. Reply with only JSON: {"cards":[{"front":"...","back":"..."},{"cloze":"... {{c1::...}} ...","extra":"..."}]}';
 async function genCards() {
   const s = page.snap;
   if (!s || !(s.stem || s.explanation || s.text)) return toast('Open a question first', 'bad');
@@ -523,26 +523,30 @@ async function genCards() {
     const text = (await streamTutor(CARDS_PROMPT, ctx)).text;
     let cards = [];
     try { cards = JSON.parse(/\{[\s\S]*\}/.exec(text)[0]).cards || []; } catch {}
-    cards = cards.filter(c => c && typeof c.front === 'string' && typeof c.back === 'string' && c.front.trim() && c.back.trim()).slice(0, 5);
+    const CLOZE = /\{\{c\d+::[\s\S]+?\}\}/;
+    cards = cards.filter(c => c && ((typeof c.cloze === 'string' && CLOZE.test(c.cloze)) || (typeof c.front === 'string' && typeof c.back === 'string' && c.front.trim() && c.back.trim()))).slice(0, 6);
     if (q !== myQ) return; // moved to another question meanwhile
     if (!cards.length) throw new Error('The AI did not return any cards. Try again.');
     for (const c of cards) {
       const d = el('div', 'cardpick');
-      const f = el('textarea'); f.value = c.front.trim(); f.maxLength = 400;
-      const k = el('textarea'); k.value = c.back.trim(); k.maxLength = 400;
+      const isCloze = typeof c.cloze === 'string';
+      const f = el('textarea'); f.value = (isCloze ? c.cloze : c.front).trim(); f.maxLength = 400;
+      const k = el('textarea'); k.value = String((isCloze ? c.extra : c.back) || '').trim(); k.maxLength = 400;
       const add = el('button', 'btn primary', 'Send to Anki'), skip = el('button', 'btn', 'Skip');
       add.onclick = async () => {
         add.disabled = true; add.textContent = 'Adding…';
         try {
           const tags = $('tags').value.split(/[\s,]+/).filter(Boolean).map(t => t.replace(/[^\w:-]/g, ''));
-          const r = await api('/anki/card', { method: 'POST', body: { front: f.value.trim(), back: k.value.trim(), tags: [...tags, page.source, 'missed'] } });
+          const t = [...tags, page.source, 'missed'];
+          if (isCloze && !CLOZE.test(f.value)) throw new Error('Keep at least one {{c1::...}} blank in a cloze card');
+          const r = await api('/anki/card', { method: 'POST', body: isCloze ? { type: 'cloze', text: f.value.trim(), extra: k.value.trim(), tags: t } : { front: f.value.trim(), back: k.value.trim(), tags: t } });
           if (r.added) { d.remove(); toast('Added to Anki', 'good'); setTimeout(refreshAnki, 2500); }
           else { toast(`Not added: ${r.reason}`, 'bad'); add.disabled = false; add.textContent = 'Send to Anki'; }
         } catch (e) { toast(e.message, 'bad'); add.disabled = false; add.textContent = 'Send to Anki'; }
       };
       skip.onclick = () => d.remove();
       const row = el('div', 'row'); row.append(add, skip);
-      d.append(el('span', 'opt', 'Front'), f, el('span', 'opt', 'Back'), k, row);
+      d.append(el('span', 'opt', isCloze ? 'Cloze (blanks in {{c1::...}})' : 'Front'), f, el('span', 'opt', isCloze ? 'Extra (optional)' : 'Back'), k, row);
       box.append(d);
     }
   } catch (e) { toast(e.message, 'bad'); q.cardsMade = false; } finally { b.disabled = false; b.textContent = 'Generate cards from what I missed'; }
