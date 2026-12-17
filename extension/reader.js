@@ -47,7 +47,7 @@ export function readPage() {
     if (el.children.length > 6 || (el.textContent || '').length > 600 || !visible(el)) continue; // cheap length test before layout work
     const t = clean(el.innerText);
     const m = choiceRe.exec(t);
-    if (m && !t.includes('\n\n') && t.length < 420 && !choices[m[1]]) choices[m[1]] = { text: clean(m[2]), el };
+    if (m && !t.includes('\n\n') && !/\n\s*\(?[B-E][.)]\s/.test(t) && t.length < 420 && !choices[m[1]]) choices[m[1]] = { text: clean(m[2]), el };
   }
   const isSeq = obj => { const ls = Object.keys(obj).sort(); return ls.length >= 3 && ls.every((l, i) => l === 'ABCDE'[i]); };
   if (isSeq(choices)) detection.choices = 'prefix';
@@ -140,6 +140,17 @@ export function readPage() {
       }
       if (n.matches?.('input[type="radio"]:checked, input[type="checkbox"]:checked, [aria-checked="true"], [aria-selected="true"]')) m.chosen ||= 'state';
     }
+    // icons (svg / font icons / images) and green-red colouring, which many qbanks use instead of words
+    for (const n of nodes) {
+      const tag = n.tagName?.toLowerCase();
+      if (/^(svg|i|img|use|span|em|path)$/.test(tag)) {
+        const sig = [typeof n.className === 'string' ? n.className : n.getAttribute?.('class'), n.getAttribute?.('src'), n.getAttribute?.('alt'), n.getAttribute?.('data-icon'), n.getAttribute?.('href'), n.getAttribute?.('xlink:href'), n.getAttribute?.('data-testid')].filter(Boolean).join(' ').toLowerCase();
+        if (sig && !/checkbox/.test(sig)) {
+          if (/(^|[^a-z])(times|xmark|x-mark|cross|close|wrong|incorrect|cancel|clear)([^a-z]|$)|-x([^a-z]|$)/.test(sig)) m.wrong ||= 'icon';
+          else if (/(^|[^a-z])(check|checkmark|tick|correct|done)([^a-z]|$)|check-?circle|circle-?check/.test(sig)) m.correct ||= 'icon';
+        }
+      }
+    }
     const t = (el.textContent || '').slice(0, 500);
     if (/[✓✔]/.test(t)) m.correct ||= 'icon';
     if (/[✗✘×]/.test(t)) m.wrong ||= 'icon';
@@ -147,9 +158,51 @@ export function readPage() {
     if (/(^|\s)(your answer|you selected|you chose|your choice)(\s|$)/i.test(t)) m.chosen ||= 'text';
     return m;
   };
+  // colour: green / red background, border or icon fill on exactly one choice
+  const tone = c => {
+    const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c || ''); if (!m) return null;
+    if (m[4] !== undefined && +m[4] < 0.12) return null;
+    const [r, g, b] = [+m[1] / 255, +m[2] / 255, +m[3] / 255], mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (d < 0.12 || mx < 0.25) return null;
+    let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h = (h * 60 + 360) % 360;
+    if (h >= 85 && h <= 170) return 'green'; if (h <= 15 || h >= 340) return 'red'; return null;
+  };
+  const styleOf = el => {
+    const out = { green: 0, red: 0, sig: '', set: new Set() };
+    const nodes = [el, ...[...el.querySelectorAll('*')].slice(0, 20)];
+    nodes.forEach((n, i) => {
+      if (!visible(n)) return;
+      const cs = getComputedStyle(n);
+      const isIcon = /^(svg|path|i|circle|use)$/i.test(n.tagName);
+      const cols = [cs.backgroundColor, cs.borderLeftColor !== cs.color && parseFloat(cs.borderLeftWidth) >= 2 ? cs.borderLeftColor : null, cs.borderTopColor !== cs.color && parseFloat(cs.borderTopWidth) >= 1 ? cs.borderTopColor : null, isIcon ? (cs.fill || cs.color) : null];
+      for (const c of cols) { const t = tone(c); if (t) out[t]++; }
+      if (i < 3) { // only visual emphasis counts, so rows with different nesting but no highlight compare equal
+        if (!/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor)) out.set.add('bg:' + cs.backgroundColor);
+        if (parseFloat(cs.borderLeftWidth) >= 2) out.set.add('bl:' + cs.borderLeftColor);
+        if (parseFloat(cs.borderTopWidth) >= 1) out.set.add('bt:' + cs.borderTopColor);
+        if (+cs.fontWeight >= 600) out.set.add('fw');
+        if (cs.outlineStyle !== 'none') out.set.add('ol:' + cs.outlineColor);
+      }
+    });
+    out.sig = [...out.set].sort().join(';');
+    return out;
+  };
   let chosen = null, correct = null;
   const choiceMarks = {};
-  for (const l of letters) if (choices[l].el) choiceMarks[l] = marksOf(choices[l].el);
+  // widen each choice to its whole answer row (icons and colour often sit on a sibling or wrapper), stopping before it swallows another choice
+  const rowEl = {};
+  for (const l of letters) {
+    let e = choices[l].el; if (!e) continue;
+    const others = letters.filter(o => o !== l && choices[o].el).map(o => choices[o].el);
+    while (e.parentElement && e.parentElement !== document.body && !others.some(o => e.parentElement.contains(o))) e = e.parentElement;
+    rowEl[l] = e;
+  }
+  for (const l of letters) if (rowEl[l]) choiceMarks[l] = marksOf(rowEl[l]);
+  const styles = {};
+  for (const l of letters) if (rowEl[l]) try { styles[l] = styleOf(rowEl[l]); } catch {}
+  const greens = letters.filter(l => styles[l]?.green && !styles[l]?.red), reds = letters.filter(l => styles[l]?.red && !styles[l]?.green);
+  if (greens.length === 1 && !letters.some(l => choiceMarks[l]?.correct)) choiceMarks[greens[0]].correct = 'color';
+  if (reds.length === 1 && !letters.some(l => choiceMarks[l]?.wrong)) choiceMarks[reds[0]].wrong = 'color';
   const wrongs = letters.filter(l => choiceMarks[l]?.wrong), rights = letters.filter(l => choiceMarks[l]?.correct), picks = letters.filter(l => choiceMarks[l]?.chosen);
   if (rights.length === 1) { correct = rights[0]; detection.correct = choiceMarks[correct].correct; }
   if (picks.length === 1) { chosen = picks[0]; detection.chosen = choiceMarks[chosen].chosen; }
@@ -162,6 +215,15 @@ export function readPage() {
     if (!cls || !visible(el)) continue;
     if (!correct && /(^|[\s_-])(correct|right)([\s_-]|$)|correct-answer|is-correct/i.test(cls) && !/incorrect|wrong/i.test(cls)) { correct = letterOf(el); if (correct) detection.correct = 'class'; }
     if (!chosen && /(^|[\s_-])(selected|chosen|user-answer|your-answer)([\s_-]|$)/i.test(cls)) { chosen = letterOf(el); if (chosen) detection.chosen = 'class'; }
+  }
+  // one choice styled differently from all the others (highlighted pick before grading, or the pick on a page that colours only it)
+  if (!chosen) {
+    const sigs = letters.filter(l => styles[l]).map(l => [l, styles[l].sig]);
+    if (sigs.length >= 3) {
+      const count = {}; for (const [, g] of sigs) count[g] = (count[g] || 0) + 1;
+      const odd = sigs.filter(([, g]) => count[g] === 1);
+      if (odd.length === 1 && sigs.length - 1 === Math.max(...Object.values(count)) && odd[0][0] !== correct) { chosen = odd[0][0]; detection.chosen = 'style'; }
+    }
   }
   // Letters in prose must be capital and end the phrase, so "the correct answer is a competitive ..." is not read as choice A.
   const LET = '\\(?([A-E])(?:\\)|\\b)(?=[\\s]*[.:,;)\\n\\u2014\\u2013-]|\\s*$|\\s+(?:and|because|since|as|is|was)\\b)';

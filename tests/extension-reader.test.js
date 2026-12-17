@@ -88,3 +88,18 @@ test('skeletonPage: structure only, no page text, bounded', { skip }, () => with
   assert.match(blob, /div\.choice\.incorrect/);
   assert.match(blob, /\{checked\}/);
 }));
+
+test('reader: answers marked only by check/x icons', { skip }, () => withPage(async page => {
+  const s = await run(page, 'icon-marked.html', 'readPage');
+  assert.equal(s.correct, 'D'); assert.equal(s.chosen, 'B');
+}));
+
+test('reader: answers marked only by green/red background colour', { skip }, () => withPage(async page => {
+  const s = await run(page, 'color-marked.html', 'readPage');
+  assert.equal(s.correct, 'C'); assert.equal(s.chosen, 'B');
+}));
+
+test('reader: a single highlighted row is read as the pick, with no invented correct answer', { skip }, () => withPage(async page => {
+  const s = await run(page, 'highlight-only.html', 'readPage');
+  assert.equal(s.chosen, 'C'); assert.equal(s.correct, null);
+}));
