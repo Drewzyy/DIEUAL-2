@@ -222,19 +222,22 @@ async function suggestCard(s) {
 }
 
 // ---------- page context for the tutor ----------
-function pageContext() {
+// Answer lines first (panel picks win over page detection), passage last and trimmed, so a long passage never pushes out the choices.
+function pageContext(max = 12000) {
   const s = page.snap; if (!s) return null;
-  if (s.stem) {
-    const lines = [s.passage && `Passage:\n${s.passage}`, `Question: ${s.stem}`, ...Object.entries(s.choices).map(([k, v]) => `${k}. ${v}`),
-      s.chosen && `Student chose: ${s.chosen}`, s.correct && `Marked correct on page: ${s.correct}`,
-      s.explanation && `Explanation on page: ${s.explanation.slice(0, 1200)}`, (s.subject || s.topic) && `Page topic: ${[s.subject, s.system, s.topic].filter(Boolean).join(' / ')}`];
-    return lines.filter(Boolean).join('\n').slice(0, 12000);
+  if (s.stem || Object.keys(s.choices || {}).length) {
+    const chosen = pick.mine || s.chosen, correct = pick.keyans || s.correct;
+    const head = [s.stem && `Question: ${s.stem}`, ...Object.entries(s.choices || {}).map(([k, v]) => `${k}. ${v}`),
+      chosen ? `Student chose: ${chosen}` : 'Student choice: not recorded', correct && `Correct answer: ${correct}`,
+      s.explanation && `Explanation on page: ${s.explanation.slice(0, 1200)}`, (s.subject || s.topic) && `Page topic: ${[s.subject, s.system, s.topic].filter(Boolean).join(' / ')}`].filter(Boolean).join('\n');
+    const room = max - head.length - 12;
+    return s.passage && room > 200 ? `${head}\nPassage:\n${s.passage.slice(0, room)}` : head.slice(0, max);
   }
-  return `${s.title}\n\n${s.selection ? `Highlighted: ${s.selection}\n\n` : ''}${s.text}`.slice(0, 12000);
+  return `${s.title}\n\n${s.selection ? `Highlighted: ${s.selection}\n\n` : ''}${s.text}`.slice(0, max);
 }
 const QUICK = {
   teach: () => page.snap?.stem ? 'What is this question testing? Teach me the concept from ELI5 up to MCAT level, then tell me how to recognize this question type.' : 'Teach me the key MCAT concepts on this page, from ELI5 up to MCAT level.',
-  wrong: () => `I picked ${page.snap.chosen} but the answer is ${page.snap.correct}. Diagnose the specific misconception behind my choice, then teach the fix.`,
+  wrong: () => `I picked ${pick.mine || page.snap.chosen} but the answer is ${pick.keyans || page.snap.correct}. Diagnose the specific misconception behind my choice, then teach the fix.`,
   distractors: () => 'Go through every answer choice: why the correct one is right, and exactly why each wrong one is tempting and wrong.',
   cards: () => 'Suggest 3 atomic Anki cards (front / back) that would prevent me from missing this again. Keep answers short.',
 };
@@ -326,7 +329,7 @@ async function askTutor(question) {
   const q = (question ?? $('ask').value).trim(); if (!q) return;
   const out = $('answer'); out.className = 'answer'; out.textContent = 'Thinking…';
   const ctx = { screen: `browser: ${page.label}`, detail: page.snap?.title?.slice(0, 120) };
-  if ($('sendpage').checked) { const pc = pageContext(); if (pc) ctx.question = pc; }
+  if ($('sendpage').checked) { const pc = pageContext(3900); if (pc) ctx.question = pc; }
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   $('asktutor').disabled = true;
   try {
@@ -366,7 +369,7 @@ async function analyze(auto) {
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
   const myQ = q; // drafts belong to this question only
   const reason = $('reason').value.trim();
-  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [pageContext(), reason && `Student's own reasoning: ${reason}`].filter(Boolean).join('\n').slice(0, 3900) };
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(3900 - Math.min(reason.length, 600) - 40)].filter(Boolean).join('\n').slice(0, 3900) };
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   const btns = [$('analyze'), $('analyzelog')]; btns.forEach(b => { b.disabled = true; });
   const old = $('analyze').textContent; $('analyze').textContent = 'Analyzing…';
@@ -518,7 +521,7 @@ async function genCards() {
   q.cardsMade = true; const myQ = q;
   const box = $('cardpicks'), b = $('gencards'); box.textContent = ''; b.disabled = true; b.textContent = 'Drafting cards…';
   try {
-    const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [pageContext(), $('gap').value && `My reasoning gap: ${$('gap').value}`].filter(Boolean).join('\n').slice(0, 3900) };
+    const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [$('gap').value && `My reasoning gap: ${$('gap').value.slice(0, 600)}`, pageContext(3200)].filter(Boolean).join('\n').slice(0, 3900) };
     if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
     const text = (await streamTutor(CARDS_PROMPT, ctx)).text;
     let cards = [];

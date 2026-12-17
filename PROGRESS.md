@@ -305,3 +305,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.29: Question Review became Question Analytics: stats (most missed, lowest accuracy, cross-exam patterns) plus a per-question log of my answer, key, confidence and reasoning sections from the extension. Fix queue folded below.
 - 0.15.30: answer-location pattern recognition. Extension records question type + where the passage gave the answer (AI-drafted, editable); /api/patterns/answers learns per section+type; tip in extension, 'Where the answer was' card in Question Analytics. Migration 17.
 - 0.15.31: extension's missed-question card drafts now include 2 cloze cards alongside 3 basic ones; cloze sent to Anki's Cloze note type.
+- 0.15.32: extension AI now sees your answer + choices: panel letter picks are sent, and context puts stem/choices/answers first with the passage trimmed to fit the 4000-char limit (long passages used to cut them off).

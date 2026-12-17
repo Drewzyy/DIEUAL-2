@@ -1,6 +1,6 @@
 [package]
 name = "mcat-ascend-desktop"
-version = "0.15.31"
+version = "0.15.32"
 description = "MCAT Ascend desktop shell (Tauri 2) around the local Node engine"
 edition = "2021"
 publish = false
