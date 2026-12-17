@@ -14,3 +14,11 @@ test('explain gate: pass only when the AI passes and lists nothing missing', () 
   assert.deepEqual(parseVerdict('{"pass":false,"missing":["why B fails", 3, ""]}').missing, ['why B fails']);
   assert.equal(parseVerdict('no json here'), null);
 });
+
+test('analysis prompt asks for concept, ELI5, every choice, and timing', () => {
+  const p = /const ANALYZE_PROMPT = `([\s\S]*?)`;/.exec(src)[1];
+  for (const k of ['ELI5', 'every other choice', 'TIMING', 'numbered steps']) assert.ok(p.includes(k), k);
+  assert.ok(!/at most 2 short sentences/.test(p), 'old length cap is gone');
+  assert.match(src, /const PACE_SEC = 95;/);
+  assert.match(src, /slow = secs > PACE_SEC \* 1\.5/);
+});

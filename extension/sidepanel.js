@@ -267,7 +267,7 @@ function letters(id) {
 // Your own notes plus the three short AI-drafted notes. This is the only free text that is stored with an attempt.
 function composeNotes() {
   const parts = [['My reasoning', $('reason').value], ['Reasoning gap', $('gap').value], ['AAMC logic', $('aamc').value], ['528 move', $('move528').value]]
-    .map(([k, v]) => [k, v.trim().slice(0, k === 'My reasoning' ? 1500 : 400)]).filter(([, v]) => v);
+    .map(([k, v]) => [k, v.trim().slice(0, k === 'My reasoning' ? 1500 : 2500)]).filter(([, v]) => v);
   const ex = $('explain').value.trim(), rule = $('rule').value.trim();
   if (ex) parts.push([q.explainOk ? `Explained (approved, try ${q.explainTries})` : `Explained (NOT approved after ${q.explainTries || 0} tries)`, ex.slice(0, 1500)]);
   if (rule) parts.push(['Next time', rule.slice(0, 200)]);
@@ -346,22 +346,23 @@ async function askTutor(question) {
 // ---------- AI analysis: reasoning gap / AAMC logic / 528 move ----------
 // The page text goes to the local AI as context (same switch as the tutor). The reply is three short notes in the AI's own words;
 // only those notes (and what you type) are ever stored, never the question or explanation.
-const ANALYZE_PROMPT = `ANALYSIS_JSON Reply with ONLY a JSON object with exactly these string keys, no markdown:
-"gap": where my reasoning most likely slipped, given what I picked, the marked answer and my notes (if I was right, what to double-check);
-"aamc_logic": the reasoning pattern or skill this kind of item is built around and what the right answer must satisfy;
-"move_528": the concrete steps a top scorer takes on an item like this, in order;
+const PACE_SEC = 95; // real MCAT pace: about 95 s per question (59 in 95 min; CARS 53 in 90 min)
+const ANALYZE_PROMPT = `ANALYSIS_JSON You are an MCAT tutor who scored 528. Write for a student who needs it to click, not a summary. Reply with ONLY a JSON object with exactly these string keys, no markdown:
+"gap": name the exact misstep. Say what I most likely thought, why that thought felt right, and the specific fact, cue or logic step that breaks it. If I picked a distractor, say what kind of trap it is (too extreme, true but does not answer the question, reversed relationship, out of scope, right concept wrong direction, etc). If I was right, say what I should double-check so it was not luck. If TIMING says I was slow, also name what ate the time;
+"aamc_logic": three parts in this order. (1) The concept: name it and state the core rule precisely. (2) ELI5: explain the concept like I am 10, with one everyday analogy. (3) Apply it: walk from what the question gives, through the concept, to why the correct choice must be true, and in one clause each why every other choice fails;
+"move_528": numbered steps (1) (2) (3) a top scorer takes on this exact kind of item, each a concrete action (what to look for, what to ignore, what to predict before reading choices), ending with the one-line rule to remember. If TIMING says I was slow, include a step on where to save time and the point at which to commit or flag and move on;
 "q_type": exactly one of main_idea, detail, inference, function, strengthen_weaken, apply, tone_attitude, data_interpretation, experimental_design, calculation, recall;
 "answer_loc": exactly one of question_stem, passage_intro, passage_middle, passage_conclusion, figure_or_table, methods, results, outside_knowledge: the part of the passage that practically gave the answer away (outside_knowledge if the passage did not);
 "where_note": one short sentence saying where in the passage the answer was practically given and what cue there points to it, in your own words, no quoting;
 "summary": the key facts of the question and passage I would need to recall it later (what was given, what was asked), paraphrased in at most 3 short sentences.
-Each other value: at most 2 short sentences, in your own words. Do not quote or copy the question, the answer choices or the explanation; describe the reasoning in general terms.`;
+Be specific to this question, never generic advice like "read carefully". Plain language, no jargon without defining it. Use your own words. Do not quote or copy the question, the answer choices or the explanation verbatim; refer to choices by letter.`;
 // only values that exist in the dropdown are accepted; anything else from the AI is dropped
 function pick1(v, id) { return typeof v === 'string' && [...$(id).options].some(o => o.value && o.value === v.trim()) ? v.trim() : ''; }
 function parseAnalysis(text) {
   const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
-    const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 1200) : '');
+    const f = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 2500) : '');
     const r = { gap: f(j.gap), aamc_logic: f(j.aamc_logic ?? j.aamc), move_528: f(j.move_528 ?? j.move), summary: f(j.summary),
       q_type: pick1(j.q_type, 'qtype'), answer_loc: pick1(j.answer_loc, 'aloc'), where_note: f(j.where_note).slice(0, 400) };
     return r.gap || r.aamc_logic || r.move_528 ? r : null;
@@ -373,7 +374,9 @@ async function analyze(auto) {
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
   const myQ = q; // drafts belong to this question only
   const reason = $('reason').value.trim();
-  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(3900 - Math.min(reason.length, 600) - 40)].filter(Boolean).join('\n').slice(0, 3900) };
+  const secs = +$('secs').value || s.timeSpent || 0, slow = secs > PACE_SEC * 1.5;
+  const timing = secs ? `TIMING: I took ${secs} s; target pace is about ${PACE_SEC} s. ${slow ? 'That is significantly slow and must be addressed.' : 'Pace was fine.'}` : '';
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [timing, `Picked: ${pick.mine || s.chosen || '?'}; key: ${pick.keyans || s.correct || '?'}`, reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(3900 - Math.min(reason.length, 600) - 200)].filter(Boolean).join('\n').slice(0, 3900) };
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   const btns = [$('analyze'), $('analyzelog')]; btns.forEach(b => { b.disabled = true; });
   const old = $('analyze').textContent; $('analyze').textContent = 'Analyzing…';
@@ -381,6 +384,8 @@ async function analyze(auto) {
     const r = parseAnalysis((await streamTutor(ANALYZE_PROMPT, ctx)).text);
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
     if (q !== myQ || page.snap?.stem !== s.stem) return; // moved to another question meanwhile: drop the stale draft
+    if (slow && !/\b(time|timing|seconds?|slow|pace)\b/i.test(r.move_528)) r.move_528 = `Timing: ${secs} s vs about ${PACE_SEC} s target. Decide faster: predict the answer first, eliminate, and if still stuck at ~${PACE_SEC} s pick the best remaining choice, flag it, and move on. ` + r.move_528;
+    if (slow && !/\b(time|timing|seconds?|slow|pace)\b/i.test(r.gap)) r.gap = `Took ${secs} s (about ${Math.round(secs / PACE_SEC * 10) / 10}x target pace). ` + r.gap;
     fill('gap', r.gap); fill('aamc', r.aamc_logic); fill('move528', r.move_528); q.summary = r.summary;
     fill('qtype', r.q_type); fill('aloc', r.answer_loc); fill('wherenote', r.where_note); showPatternHint();
     toast(auto === true ? 'Notes drafted. Check them, then hit Log attempt' : 'Drafted: check and edit before logging', 'good');
