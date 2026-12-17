@@ -121,7 +121,7 @@ async function scanOnce(force) {
   const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
   const m = SITES.find(([re]) => re.test(snap.host));
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; guessConcept(); }
+  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
@@ -268,11 +268,15 @@ function letters(id) {
 function composeNotes() {
   const parts = [['My reasoning', $('reason').value], ['Reasoning gap', $('gap').value], ['AAMC logic', $('aamc').value], ['528 move', $('move528').value]]
     .map(([k, v]) => [k, v.trim().slice(0, k === 'My reasoning' ? 1500 : 400)]).filter(([, v]) => v);
+  const ex = $('explain').value.trim(), rule = $('rule').value.trim();
+  if (ex) parts.push([q.explainOk ? `Explained (approved, try ${q.explainTries})` : `Explained (NOT approved after ${q.explainTries || 0} tries)`, ex.slice(0, 1500)]);
+  if (rule) parts.push(['Next time', rule.slice(0, 200)]);
   if (parts.length === 1 && parts[0][0] === 'My reasoning') return parts[0][1]; // unchanged format when only your own note exists
   return parts.map(([k, v]) => `${k}: ${v}`).join('\n');
 }
 async function logQuestion() {
   if (q.logged) return toast('Already logged this question', 'bad');
+  if (!q.explainOk && !q.explainSkip) { $('explain').focus(); return toast('Explain it back and get it approved first', 'bad'); }
   const c = concepts.find(x => x.label === $('concept').value);
   if ($('concept').value && !c) return toast('Pick a concept from the list', 'bad');
   try {
@@ -381,6 +385,35 @@ async function analyze(auto) {
     fill('qtype', r.q_type); fill('aloc', r.answer_loc); fill('wherenote', r.where_note); showPatternHint();
     toast(auto === true ? 'Notes drafted. Check them, then hit Log attempt' : 'Drafted: check and edit before logging', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { btns.forEach(b => { b.disabled = false; }); $('analyze').textContent = old; }
+}
+
+// Self-explanation gate: you explain, the AI grades against the page, you retry until nothing is missing.
+const EXPLAIN_PROMPT = `EXPLAIN_GRADE You are a strict MCAT tutor grading a student's self-explanation of the question on the page. They must cover: (1) why their chosen answer was wrong, or why it was right if they got it right, (2) why the correct answer is correct, tied to the passage or a principle, (3) why EACH other choice is wrong. Vague lines like "B is wrong because it's not right" do not count. Do not give the answer away: name what is missing or wrong as a question that makes them think. Reply with ONLY JSON: {"pass": true|false, "missing": ["short point", ...], "feedback": "one or two sentences"}`;
+function parseVerdict(text) {
+  const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
+  try {
+    const j = JSON.parse(m[0]);
+    const missing = Array.isArray(j.missing) ? j.missing.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 200)).slice(0, 8) : [];
+    return { pass: j.pass === true && missing.length === 0, missing, feedback: typeof j.feedback === 'string' ? j.feedback.trim().slice(0, 600) : '' };
+  } catch { return null; }
+}
+async function checkExplanation() {
+  const s = page.snap, ex = $('explain').value.trim();
+  if (!s || !(s.stem || s.passage || Object.keys(s.choices || {}).length || s.text)) return toast('Open a question first', 'bad');
+  if (ex.length < 40) return toast('Write more: cover your pick, the key, and every other choice', 'bad');
+  const myQ = q, btn = $('checkexp'); btn.disabled = true; btn.textContent = 'Checking…';
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [`Student picked: ${pick.mine || '?'}; key: ${pick.keyans || '?'}`, `Student's explanation: ${ex.slice(0, 1500)}`, pageContext(3900 - Math.min(ex.length, 1500) - 80)].join('\n').slice(0, 3900) };
+  try {
+    const v = parseVerdict((await streamTutor(EXPLAIN_PROMPT, ctx)).text);
+    if (!v) throw new Error('The AI did not return a verdict. Try again.');
+    if (q !== myQ) return;
+    q.explainTries = (q.explainTries || 0) + 1; q.explainOk = v.pass;
+    const fb = $('expfb'); fb.hidden = false; fb.textContent = '';
+    fb.append(v.pass ? 'Approved. ' : 'Not yet. ', v.feedback);
+    if (!v.pass && v.missing.length) { const ul = document.createElement('ul'); v.missing.forEach(m => { const li = document.createElement('li'); li.textContent = m; ul.append(li); }); fb.append(ul); }
+    $('skipexp').hidden = v.pass || q.explainTries < 3; // the escape hatch only shows after three honest tries
+    toast(v.pass ? 'Explanation approved. You can log it.' : 'Missing pieces. Revise and check again.', v.pass ? 'good' : 'bad');
+  } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = false; btn.textContent = 'Check my explanation'; }
 }
 
 // Learned hint: where answers to this question type have sat in your own logged attempts (counts come from the app).
@@ -493,6 +526,9 @@ $('key').addEventListener('keydown', e => { if (e.key === 'Enter') $('save').cli
 $('disconnect').onclick = async () => { await chrome.storage.local.remove('cfg'); cfg = { key: '', port: 4317 }; $('key').value = ''; connect(); };
 $('addcard').onclick = addCard;
 $('logq').onclick = logQuestion;
+$('checkexp').onclick = checkExplanation;
+$('explain').addEventListener('input', () => { q.explainOk = false; }); // editing after approval needs a recheck
+$('skipexp').onclick = () => { q.explainSkip = true; logQuestion(); };
 $('asktutor').onclick = () => askTutor();
 $('ask').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); askTutor(); } });
 $('openapp').onclick = () => chrome.tabs.create({ url: base() });

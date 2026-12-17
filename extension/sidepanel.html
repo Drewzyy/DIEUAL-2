@@ -106,6 +106,14 @@
       <label class="field"><span>Where the passage gave it <i class="opt">AI draft, edit freely</i></span><textarea id="wherenote" maxlength="400" placeholder="Which part of the passage practically handed you the answer"></textarea></label>
       <p id="pathint" class="hint" hidden></p>
       <button id="analyzelog" class="btn sm wide" type="button">Draft the three AI fields</button>
+      <div class="explainbox">
+        <div class="group-label">Explain it back <i class="opt">required before logging</i></div>
+        <label class="field"><span>In your own words: why your pick was wrong (or right), why the key is right, and why each other choice is wrong</span><textarea id="explain" class="long" maxlength="2000" placeholder="A is wrong because... C is right because the passage says... B and D fail because..."></textarea></label>
+        <label class="field"><span>Next time I see ___, I will ___</span><input id="rule" maxlength="200" placeholder="Next time a stem says 'least likely', I will check each choice against the passage"></label>
+        <button id="checkexp" class="btn sm wide" type="button">Check my explanation</button>
+        <div id="expfb" class="hint" hidden></div>
+        <button id="skipexp" class="btn sm wide" type="button" hidden>Log anyway (marked as not approved)</button>
+      </div>
       <button id="logq" class="btn primary wide">Log attempt</button>
       <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Once the page shows your answer and the key, the AI drafts the notes; check them and hit Log attempt. Missed ones also get an Anki card. Saves your answer, timing, topic, the notes and a paraphrased summary of the question, never the copied question or explanation text.</p>
     </section>
