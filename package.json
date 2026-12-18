@@ -1,6 +1,6 @@
 {
   "name": "mcat-ascend",
-  "version": "0.15.40",
+  "version": "0.15.41",
   "private": true,
   "description": "Local-first adaptive MCAT training system",
   "type": "module",

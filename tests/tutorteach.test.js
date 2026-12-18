@@ -94,3 +94,13 @@ test('low-confidence misses, old ones, and concepts already practiced since are 
   miss(db, '2026-12-01', 'transcription', 4); miss(db, '2026-11-30', 'translation', 4); miss(db, '2026-11-29', 'dna-repair', 4);
   assert.deepEqual(retestCandidates(db, NOW).map(x => x.concept_id), ['dna-repair', 'translation', 'transcription']);
 });
+
+test('tutor context keeps 12000 chars of page context but never stores passage, figures or highlights', async () => {
+  const db = fresh(); let seen = null;
+  const runClaude = async o => { seen = o.prompt ?? o.system ?? ''; o.onText?.('ok'); return { text: 'ok', usage: {}, model: o.model }; };
+  const big = 'x'.repeat(11000) + 'END-MARK';
+  await askTutor({ db, vaultDir: '/nonexistent', question: 'What is a Km?', ctx: { question: big, passage: 'secret passage', figures: ['fig text'], highlights: ['hl text'], screen: 'browser: test' }, runClaude });
+  assert.ok(JSON.stringify(seen).includes('END-MARK'), 'text past 4000 chars reaches the prompt');
+  const row = db.prepare("SELECT context FROM tutor_message WHERE context IS NOT NULL ORDER BY rowid DESC LIMIT 1").get();
+  assert.ok(row && !/secret passage|fig text|hl text|END-MARK/.test(row.context));
+});

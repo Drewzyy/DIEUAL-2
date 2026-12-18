@@ -81,7 +81,7 @@ export function buildContext(db, vaultDir, question, ctx = {}, { maxNotes = 4, n
   const screen = ctx.screen ? `Student is on screen: ${ctx.screen}${ctx.detail ? ` (${ctx.detail})` : ''}` : '';
   const contextText = [
     `<learner>\n${learner}\n</learner>`, screen && `<screen>${screen}</screen>`,
-    ctx.question && `<student_question_context>${String(ctx.question).slice(0, 4000)}</student_question_context>`,
+    ctx.question && `<student_question_context>${String(ctx.question).slice(0, 12000)}</student_question_context>`,
     notes.length ? `<vault_notes>\n${notes.map(n => `## [[${n.title}]] (${n.verification})\n${n.body}`).join('\n\n')}\n</vault_notes>` : '<vault_notes>none matched</vault_notes>',
   ].filter(Boolean).join('\n\n');
   return { contextText, citations: notes.map(n => ({ path: n.path, title: n.title, verification: n.verification })) };
@@ -94,7 +94,7 @@ const offlineReason = e => e.code === 'not_installed'
 
 /** Streams text chunks via onText. Returns {text, model, usage, firstTokenMs}. Runs through the local Claude Code CLI (no API key). */
 // Never persist question stems or passages (copyrighted qbank text); keep only metadata.
-const storedCtx = ({ question, passage, explanation, choices, ...rest }) => rest;
+const storedCtx = ({ question, passage, figures, highlights, explanation, choices, ...rest }) => rest;
 
 export const MAX_TOOL_STEPS = 4;
 export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, onAction, runClaude = defaultRunClaude, signal, toolEnv = null }) {

@@ -333,7 +333,7 @@ export function readPage() {
       const parts = before.split(/\n\s*\n/).map(clean).filter(Boolean);
       stem = parts.at(-1)?.slice(-1200) || null;
       const rest = parts.slice(0, -1).join('\n\n');
-      if (rest.length > 600) passage = rest.slice(-6000);
+      if (rest.length > 600) passage = rest.slice(0, 12000);
       if (stem) detection.stem = 'text';
     }
     if (!stem) for (const e of document.querySelectorAll('[class*="stem" i], [class*="question-text" i], [class*="questiontext" i], [class*="question-body" i], [data-testid*="stem" i], [data-testid*="question-text" i], [id*="stem" i]')) {
@@ -348,7 +348,7 @@ export function readPage() {
         }
         if (blocks.length) break;
       }
-      if (blocks.length) { stem = blocks[0].slice(-1200); const rest = blocks.slice(1).reverse().join('\n\n'); if (rest.length > 600) passage = rest.slice(-6000); detection.stem = 'structure'; }
+      if (blocks.length) { stem = blocks[0].slice(-1200); const rest = blocks.slice(1).reverse().join('\n\n'); if (rest.length > 600) passage = rest.slice(0, 12000); detection.stem = 'structure'; }
     }
   }
 
@@ -370,12 +370,116 @@ export function readPage() {
     if (active && /(flag|mark)/.test(label + ' ' + cls) && !/bookmark/.test(label + cls)) { flagged = true; break; }
   }
 
+  // ---------- figures, tables, highlights, struck choices, labelled fields (generic DOM signals only) ----------
+  const scope = root || document;
+  const rowOf = l => rowEl[l] || choices[l].el || null;
+  const inChoice = e => letters.some(l => { const r = rowOf(l); return r && r.contains(e); });
+  const squash = s => clean(s).replace(/\s*\n\s*/g, ' ');
+  const figures = [], figSeen = new Set(); let figLen = 0;
+  const addFig = (s, keepNl) => {
+    s = keepNl ? clean(s) : squash(s); const room = 3000 - figLen - 1;
+    if (!s || room < 12 || figSeen.has(s)) return;
+    figSeen.add(s); s = s.slice(0, room); figures.push(s); figLen += s.length + 1;
+  };
+  const LABEL_FIRST = /^(time( spent| taken)?|elapsed|difficulty|confidence|content category|foundational concept|skill|subject|section|category|topic|question id|status)\s*:?$/i;
+  const tableToRows = t => {
+    if (t.querySelector('table') || holdsChoices(t)) return null;
+    const rows = [...t.rows].slice(0, 40).map(r => [...r.cells].map(c => squash(c.innerText || c.textContent)).join(' | ')).filter(r => r.replace(/[\s|]/g, ''));
+    if (rows.length < 2 || !rows.some(r => r.includes(' | '))) return null;
+    if (rows.every(r => LABEL_FIRST.test(r.split(' | ')[0]))) return null; // a label/value metadata table, not data
+    return rows.join('\n');
+  };
+  const CAP_RE = /^(?:figure|fig\.?|table|exhibit)\s*\d+[A-Za-z]?(?:\s*[.:\u2013\u2014-]|\s*$)/i;
+  try {
+    for (const im of [...scope.querySelectorAll('img')].slice(0, 80)) {
+      const t = squash(im.getAttribute('alt') || im.getAttribute('title') || '');
+      const r = im.getBoundingClientRect();
+      if (t.length < 3 || r.width < 30 || r.height < 30 || /^(image|figure|picture|photo|logo|icon|spacer|graphic)$/i.test(t) || im.closest('nav, header, footer')) continue;
+      addFig('Image: ' + t);
+    }
+    for (const c of [...scope.querySelectorAll('figcaption, caption')].slice(0, 40)) if (visible(c)) addFig('Caption: ' + (c.innerText || c.textContent));
+    for (const n of [...scope.querySelectorAll('p, div, span, small, em, i, b, strong, td, th, h1, h2, h3, h4, h5, h6')].slice(0, 2500)) {
+      if (n.children.length > 3 || inChoice(n)) continue;
+      const t = squash(n.textContent);
+      if (t.length >= 6 && t.length <= 300 && CAP_RE.test(t) && visible(n)) addFig('Caption: ' + t);
+    }
+    for (const sv of [...scope.querySelectorAll('svg')].slice(0, 20)) {
+      if (!visible(sv)) continue;
+      const t = squash([...sv.querySelectorAll('text')].map(x => x.textContent).join(' '));
+      if (t.length >= 2) addFig('Graphic text: ' + t.slice(0, 500));
+    }
+    for (const tb of [...scope.querySelectorAll('table')].slice(0, 12)) {
+      if (!visible(tb)) continue;
+      const rows = tableToRows(tb); if (rows) addFig('Table:\n' + rows, true);
+    }
+  } catch {}
+
+  // highlights: <mark>, and inline elements painted differently from the block around them
+  const highlights = [];
+  try {
+    const bgOf = el => { const b = getComputedStyle(el).backgroundColor; return /^rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0\s*\)$|^transparent$/.test(b) ? null : b; };
+    const blockBg = el => { for (let a = el.parentElement; a; a = a.parentElement) { const b = bgOf(a); if (b) return b; } return null; };
+    const taken = [];
+    for (const n of [...scope.querySelectorAll('mark, span, em, b, strong, font, u, i, a')].slice(0, 2500)) {
+      if (highlights.length >= 30) break;
+      if (n.closest('button, label, nav, header, footer, select, [role="radio"], [role="option"], [role="button"]') || inChoice(n)) continue;
+      if (n.closest('[class*="explanation" i], [id*="explanation" i], [class*="rationale" i], [id*="rationale" i]')) continue;
+      const t = squash(n.textContent); if (t.length < 2 || !visible(n)) continue;
+      const isMark = n.tagName === 'MARK';
+      if (!isMark) { const own = bgOf(n); if (!own || own === blockBg(n)) continue; }
+      if (taken.some(x => x.contains(n) || n.contains(x))) continue;
+      taken.push(n); highlights.push(t.slice(0, 300));
+    }
+  } catch {}
+
+  // choices the student crossed out (strike-through on the choice or anything inside it)
+  let struck = [];
+  try {
+    struck = letters.filter(l => { const r = rowOf(l); return r && [r, ...[...r.querySelectorAll('*')].slice(0, 25)].some(n => /line-through/.test(getComputedStyle(n).textDecorationLine || '')); });
+    if (struck.length === letters.length) struck = []; // everything struck = page styling, not the student
+  } catch {}
+
+  // labelled fields: "Label: value" in one element, or a label element followed by its value sibling. Only what is on the page.
+  const FIELDS = {
+    timeSpent: /^(time spent|time taken|time|elapsed(?: time)?)$/i, difficulty: /^(difficulty(?: level)?)$/i, confidence: /^(confidence(?: level)?)$/i,
+    contentCategory: /^content category$/i, foundationalConcept: /^foundational concept$/i,
+    skill: /^(?:scientific inquiry (?:and|&) reasoning )?skill$|^scientific inquiry (?:and|&) reasoning$/i, subject: /^(subject|section)$/i,
+  };
+  const labeled = {};
+  const parseTime = v => {
+    v = String(v || '').trim(); let m;
+    if ((m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(v))) return m[3] != null ? +m[1] * 3600 + +m[2] * 60 + +m[3] : +m[1] * 60 + +m[2];
+    if ((m = /^(?:(\d+)\s*(?:min|m)\w*\.?)?\s*(?:(\d+)\s*(?:sec|s)\w*\.?)?$/i.exec(v)) && (m[1] || m[2])) return (+m[1] || 0) * 60 + (+m[2] || 0);
+    return null;
+  };
+  const putLabel = (k, v) => {
+    v = squash(v).replace(/^[:\-\s]+/, '');
+    if (labeled[k] != null || !v || v.length > 90) return;
+    if (k === 'timeSpent') { const s = parseTime(v); if (s > 0 && s < 4 * 3600) labeled[k] = s; return; }
+    labeled[k] = v;
+  };
+  try {
+    for (const n of [...scope.querySelectorAll('dt, th, label, strong, b, span, div, td, li, p, small')].slice(0, 2500)) {
+      if (n.children.length > 3) continue;
+      const own = squash(n.textContent); if (own.length < 3 || own.length > 120) continue;
+      const inline = /^([A-Za-z][A-Za-z &\/-]{2,60}?)\s*:\s*(.{1,90})$/.exec(own);
+      for (const [k, re] of Object.entries(FIELDS)) {
+        if (labeled[k] != null) continue;
+        if (inline && re.test(inline[1].trim())) { putLabel(k, inline[2]); continue; }
+        if (re.test(own.replace(/\s*:$/, ''))) { const v = n.nextElementSibling; if (v && v.children.length <= 2) putLabel(k, v.textContent); }
+      }
+    }
+  } catch {}
+  if (timeSpent == null && labeled.timeSpent != null) timeSpent = labeled.timeSpent;
+
   const kind = sequential ? (passage ? 'passage-question' : 'question') : text.length > 1500 ? 'article' : 'page';
   return {
     url: location.href, host, title: document.title, frame: window !== window.top,
     kind, stem, passage, choices: Object.fromEntries(letters.map(l => [l, choices[l].text])), chosen, correct, qid,
     marks: Object.fromEntries(Object.entries(choiceMarks).map(([l, m]) => [l, { correct: !!m.correct, wrong: !!m.wrong, chosen: !!m.chosen }])),
-    subject, system: systemName, topic, breadcrumb, detection,
+    subject: subject || labeled.subject || null, system: systemName, topic, breadcrumb, detection,
+    figures, highlights: highlights.slice(0, 30), struck,
+    difficulty: labeled.difficulty, confidence: labeled.confidence, contentCategory: labeled.contentCategory, foundationalConcept: labeled.foundationalConcept, skill: labeled.skill,
     position: pos ? `${pos[1]} of ${pos[2]}` : null, hasExplanation, explanation, timeSpent, flagged, selection, text, length: Math.max(fullLength, text.length),
   };
 }

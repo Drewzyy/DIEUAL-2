@@ -93,7 +93,20 @@ function mergeFrames(results) {
   const rank = s => ({ 'passage-question': 3, question: 2, article: 1, page: 0 }[s.kind] * 1e6 + s.length);
   const best = snaps.sort((a, b) => rank(b) - rank(a))[0];
   const top = snaps.find(s => !s.frame) || best;
-  return { ...best, url: top.url, title: top.title, host: top.host, selection: snaps.map(s => s.selection).find(Boolean) || '' };
+  const merged = { ...best, url: top.url, title: top.title, host: top.host, selection: snaps.map(s => s.selection).find(Boolean) || '' };
+  // passage often lives in a sibling frame: take another frame's passage, else the longest choice-less text block of another frame
+  if (merged.stem && !merged.passage) {
+    const others = snaps.filter(s => s !== best);
+    merged.passage = others.map(s => s.passage).filter(Boolean).sort((a, b) => b.length - a.length)[0]
+      || others.filter(s => !Object.keys(s.choices || {}).length && (s.text || '').length >= 600).map(s => s.text).sort((a, b) => b.length - a.length)[0]?.slice(0, 12000) || null;
+    if (merged.passage && merged.kind === 'question') merged.kind = 'passage-question';
+  }
+  const union = (k, cap, total) => { const out = []; let n = 0; for (const x of snaps.flatMap(s => s[k] || [])) { if (out.includes(x) || out.length >= cap || (total && n + x.length > total)) continue; out.push(x); n += x.length + 1; } return out; };
+  merged.figures = union('figures', 40, 3000);
+  merged.highlights = union('highlights', 30);
+  merged.struck = [...new Set(snaps.flatMap(s => s.struck || []))].sort();
+  for (const k of ['timeSpent', 'difficulty', 'confidence', 'contentCategory', 'foundationalConcept', 'skill', 'subject']) if (merged[k] == null) merged[k] = snaps.map(s => s[k]).find(v => v != null && v !== '') ?? merged[k];
+  return merged;
 }
 let probeSig = null, scanning = false, rescan = null;
 async function scan(force = false) {
@@ -204,6 +217,10 @@ function renderDetail(s) {
   const det = s.detection || {};
   const how = [det.choices && `choices: ${det.choices}`, det.correct && `correct: ${det.correct}`, det.chosen && `yours: ${det.chosen}`, det.stem && `stem: ${det.stem}`, det.explanation && `explanation: ${det.explanation}`].filter(Boolean).join(' · ');
   if (how) parts.push(el('div', 'meta', `Found via ${how}`));
+  const lab = [s.timeSpent != null && `time ${s.timeSpent}s`, s.difficulty && `difficulty ${s.difficulty}`, s.confidence && `confidence ${s.confidence}`, s.contentCategory && `category ${s.contentCategory}`,
+    s.foundationalConcept && `foundational concept ${s.foundationalConcept}`, s.skill && `skill ${s.skill}`, s.figures?.length && `${s.figures.length} figure/table item${s.figures.length > 1 ? 's' : ''}`,
+    s.highlights?.length && `${s.highlights.length} highlight${s.highlights.length > 1 ? 's' : ''}`, s.struck?.length && `crossed out ${s.struck.join(', ')}`].filter(Boolean).join(' · ');
+  if (lab) parts.push(el('div', 'meta', `Also detected: ${lab}`));
   if (s.breadcrumb?.length) parts.push(el('div', 'meta', s.breadcrumb.join(' › ')));
   body.replaceChildren(...parts);
 }
@@ -223,7 +240,10 @@ function autofill(s) {
   // time: the page's own "time spent" wins; otherwise the panel's timer from question shown → answer picked
   const measured = q.answeredAt ? Math.round((q.answeredAt - q.start) / 1000) : null;
   fill('secs', s.timeSpent ?? (measured && measured >= 3 && measured < 3 * 3600 ? measured : null));
-  const tags = [page.guesses[0]?.id, page.source !== 'other' ? page.source : null, s.chosen && s.correct && s.chosen !== s.correct ? 'missed' : null].filter(Boolean);
+  // confidence / difficulty / category shown on the page: only when the page says so, and never over what the student set
+  if (s.confidence && !userTouched.conf) { const c = /guess/i.test(s.confidence) ? '1' : /unsure|not (very )?sure|low|somewhat/i.test(s.confidence) ? '2' : /sure|high|confident|certain/i.test(s.confidence) ? '3' : null; if (c) setSeg('conf', c); }
+  const slug = v => v && /^[\w. -]{1,14}$/.test(v) ? v.toLowerCase().replace(/[\s.]+/g, '-') : null;
+  const tags = [page.guesses[0]?.id, page.source !== 'other' ? page.source : null, s.chosen && s.correct && s.chosen !== s.correct ? 'missed' : null, slug(s.difficulty), slug(s.contentCategory)].filter(Boolean);
   if (tags.length) fill('tags', tags.join(' '));
   if (s.selection) { if (!userTouched.front && !$('front').value) fill('front', s.selection.slice(0, 400)); } // your highlight wins over a drafted card
   else if (s.stem && (s.correct || s.hasExplanation) && !q.cardRequested && !userTouched.front && !userTouched.back) q.cardP = suggestCard(s);
@@ -241,16 +261,27 @@ async function suggestCard(s) {
 }
 
 // ---------- page context for the tutor ----------
-// Answer lines first (panel picks win over page detection), passage last and trimmed, so a long passage never pushes out the choices.
+// Priority order, so a long explanation is what gets cut: stem+choices, chosen/correct, passage, figures, highlights, crossed-out choices, page fields, explanation.
 function pageContext(max = 12000) {
   const s = page.snap; if (!s) return null;
   if (s.stem || Object.keys(s.choices || {}).length) {
     const chosen = pick.mine || s.chosen, correct = pick.keyans || s.correct;
-    const head = [s.stem && `Question: ${s.stem}`, ...Object.entries(s.choices || {}).map(([k, v]) => `${k}. ${v}`),
-      chosen ? `Student chose: ${chosen}` : 'Student choice: not recorded', correct && `Correct answer: ${correct}`,
-      s.explanation && `Explanation on page: ${s.explanation.slice(0, 1200)}`, (s.subject || s.topic) && `Page topic: ${[s.subject, s.system, s.topic].filter(Boolean).join(' / ')}`].filter(Boolean).join('\n');
-    const room = max - head.length - 12;
-    return s.passage && room > 200 ? `${head}\nPassage:\n${s.passage.slice(0, room)}` : head.slice(0, max);
+    let out = [s.stem && `Question: ${s.stem}`, ...Object.entries(s.choices || {}).map(([k, v]) => `${k}. ${v}`),
+      chosen ? `Student chose: ${chosen}` : 'Student choice: not recorded', correct && `Correct answer: ${correct}`].filter(Boolean).join('\n').slice(0, max);
+    const small = [
+      s.figures?.length && `Figures:\n${s.figures.join('\n')}`,
+      s.highlights?.length && `Student highlighted: ${s.highlights.map(h => `"${h}"`).join('; ')}`,
+      s.struck?.length && `Student crossed out: ${s.struck.join(', ')}`,
+      (f => f.length && `Page details: ${f.join('; ')}`)([(s.subject || s.topic) && `topic ${[s.subject, s.system, s.topic].filter(Boolean).join(' / ')}`,
+        s.timeSpent != null && `time spent ${s.timeSpent} s`, s.difficulty && `difficulty ${s.difficulty}`, s.confidence && `confidence ${s.confidence}`,
+        s.contentCategory && `content category ${s.contentCategory}`, s.foundationalConcept && `foundational concept ${s.foundationalConcept}`, s.skill && `skill ${s.skill}`].filter(Boolean)),
+    ].filter(Boolean);
+    const add = (block, reserve = 0) => { const room = max - out.length - 1 - reserve; if (block && room >= Math.min(block.length, 80)) out += '\n' + block.slice(0, room); };
+    if (s.passage) add(`Passage:\n${s.passage}`, small.reduce((n, x) => n + x.length + 1, 0));
+    // later blocks take what is left, in order; the explanation is last and is the one that gets cut
+    for (const b of small) add(b);
+    if (s.explanation) add(`Explanation on page: ${s.explanation.slice(0, 2500)}`);
+    return out.slice(0, max);
   }
   return `${s.title}\n\n${s.selection ? `Highlighted: ${s.selection}\n\n` : ''}${s.text}`.slice(0, max);
 }
@@ -352,7 +383,7 @@ async function askTutor(question) {
   const q = (question ?? $('ask').value).trim(); if (!q) return;
   const out = $('answer'); out.className = 'answer'; out.textContent = 'Thinking…';
   const ctx = { screen: `browser: ${page.label}`, detail: page.snap?.title?.slice(0, 120) };
-  if ($('sendpage').checked) { const pc = pageContext(3900); if (pc) ctx.question = pc; }
+  if ($('sendpage').checked) { const pc = pageContext(12000); if (pc) ctx.question = pc; }
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   $('asktutor').disabled = true;
   try {
@@ -397,7 +428,7 @@ async function analyze(auto) {
   if (!reason) { showTab('log'); $('reason').focus(); return toast('Write your reasoning first, then press Enter', 'bad'); }
   const secs = +$('secs').value || s.timeSpent || 0, slow = secs > PACE_SEC * 1.5;
   const timing = secs ? `TIMING: I took ${secs} s; target pace is about ${PACE_SEC} s. ${slow ? 'That is significantly slow and must be addressed.' : 'Pace was fine.'}` : '';
-  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [timing, `Picked: ${pick.mine || s.chosen || '?'}; key: ${pick.keyans || s.correct || '?'}`, reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(3900 - Math.min(reason.length, 600) - 200)].filter(Boolean).join('\n').slice(0, 3900) };
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [timing, `Picked: ${pick.mine || s.chosen || '?'}; key: ${pick.keyans || s.correct || '?'}`, reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(12000 - Math.min(reason.length, 600) - 200)].filter(Boolean).join('\n').slice(0, 12000) };
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   const btns = [$('analyze'), $('analyzelog')]; btns.forEach(b => { b.disabled = true; });
   const old = $('analyze').textContent; $('analyze').textContent = 'Analyzing…';
@@ -428,7 +459,7 @@ async function checkExplanation() {
   if (!s || !(s.stem || s.passage || Object.keys(s.choices || {}).length || s.text)) return toast('Open a question first', 'bad');
   if (ex.length < 40) return toast('Write more: cover your pick, the key, and every other choice', 'bad');
   const myQ = q, btn = $('checkexp'); btn.disabled = true; btn.textContent = 'Checking…';
-  const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [`Student picked: ${pick.mine || '?'}; key: ${pick.keyans || '?'}`, `Student's explanation: ${ex.slice(0, 1500)}`, pageContext(3900 - Math.min(ex.length, 1500) - 80)].join('\n').slice(0, 3900) };
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [`Student picked: ${pick.mine || '?'}; key: ${pick.keyans || '?'}`, `Student's explanation: ${ex.slice(0, 1500)}`, pageContext(12000 - Math.min(ex.length, 1500) - 80)].join('\n').slice(0, 12000) };
   try {
     const v = parseVerdict((await streamTutor(EXPLAIN_PROMPT, ctx)).text);
     if (!v) throw new Error('The AI did not return a verdict. Try again.');
@@ -588,7 +619,7 @@ async function genCards() {
   q.cardsMade = true; const myQ = q;
   const box = $('cardpicks'), b = $('gencards'); box.textContent = ''; b.disabled = true; b.textContent = 'Drafting cards…';
   try {
-    const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [$('gap').value && `My reasoning gap: ${$('gap').value.slice(0, 600)}`, pageContext(3200)].filter(Boolean).join('\n').slice(0, 3900) };
+    const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [$('gap').value && `My reasoning gap: ${$('gap').value.slice(0, 600)}`, pageContext(11300)].filter(Boolean).join('\n').slice(0, 12000) };
     if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
     const text = (await streamTutor(CARDS_PROMPT, ctx)).text;
     let cards = [];
