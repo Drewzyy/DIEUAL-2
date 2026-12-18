@@ -414,6 +414,33 @@ export function readPage() {
     }
   } catch {}
 
+  // figure images the tutor can actually look at: up to 3 sizeable <img>/<canvas>/<svg> in the page body (no icons, logos or nav chrome).
+  // Only the address and the on-screen box are returned here; the service worker downloads and shrinks the pixels.
+  const images = [];
+  try {
+    const NOT_FIG = /logo|icon|avatar|sprite|favicon|badge|emoji|spinner|loader|banner|button|\bhdr\b|header/i;
+    const seen = new Set();
+    for (const el of [...scope.querySelectorAll('img, canvas, svg')].slice(0, 120)) {
+      if (images.length >= 3) break;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'svg' && el.closest('svg') !== el) continue; // nested svg: the outer one is the figure
+      const r = el.getBoundingClientRect();
+      if (r.width < 80 || r.height < 80 || !visible(el) || el.closest('nav, header, footer, button, [role="button"]')) continue;
+      if (tag === 'svg' && (r.width < 120 || r.height < 120)) continue;
+      let src = null, svg = tag === 'svg';
+      if (tag === 'img') {
+        if (el.complete && !el.naturalWidth && !/\.svg(?:[?#]|$)/i.test(el.currentSrc || el.src)) continue; // broken image
+        src = el.currentSrc || el.src || null;
+        if (!src || NOT_FIG.test(`${el.getAttribute('alt') || ''} ${el.className || ''} ${el.id || ''} ${src.startsWith('data:') ? '' : src.split(/[?#]/)[0]}`)) continue;
+        svg = /\.svg(?:[?#]|$)|^data:image\/svg/i.test(src);
+        if (src.startsWith('data:') && src.length > 6e6) src = null; // too big to carry; the screenshot fallback will do
+        if (src) { if (seen.has(src)) continue; seen.add(src); }
+      } else if (NOT_FIG.test(`${el.className?.baseVal ?? el.className ?? ''} ${el.id || ''}`)) continue;
+      images.push({ kind: tag, src, svg, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+        vw: innerWidth, vh: innerHeight, frame: window !== window.top, alt: squash(el.getAttribute?.('alt') || '').slice(0, 120) });
+    }
+  } catch {}
+
   // highlights: <mark>, and inline elements painted differently from the block around them
   const highlights = [];
   try {
@@ -478,7 +505,7 @@ export function readPage() {
     kind, stem, passage, choices: Object.fromEntries(letters.map(l => [l, choices[l].text])), chosen, correct, qid,
     marks: Object.fromEntries(Object.entries(choiceMarks).map(([l, m]) => [l, { correct: !!m.correct, wrong: !!m.wrong, chosen: !!m.chosen }])),
     subject: subject || labeled.subject || null, system: systemName, topic, breadcrumb, detection,
-    figures, highlights: highlights.slice(0, 30), struck,
+    figures, images, highlights: highlights.slice(0, 30), struck,
     difficulty: labeled.difficulty, confidence: labeled.confidence, contentCategory: labeled.contentCategory, foundationalConcept: labeled.foundationalConcept, skill: labeled.skill,
     position: pos ? `${pos[1]} of ${pos[2]}` : null, hasExplanation, explanation, timeSpent, flagged, selection, text, length: Math.max(fullLength, text.length),
   };

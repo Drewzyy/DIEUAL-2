@@ -101,8 +101,16 @@ function mergeFrames(results) {
       || others.filter(s => !Object.keys(s.choices || {}).length && (s.text || '').length >= 600).map(s => s.text).sort((a, b) => b.length - a.length)[0]?.slice(0, 12000) || null;
     if (merged.passage && merged.kind === 'question') merged.kind = 'passage-question';
   }
+  // choices can sit in a different frame than the best-ranked one (stem/passage frame): never lose them
+  const richest = snaps.map(x => x.choices || {}).sort((a, b) => Object.keys(b).length - Object.keys(a).length)[0] || {};
+  if (Object.keys(richest).length > Object.keys(merged.choices || {}).length) {
+    const from = snaps.find(x => x.choices === richest);
+    merged.choices = richest;
+    for (const k of ['stem', 'chosen', 'correct', 'marks']) if (merged[k] == null || merged[k] === '' || k === 'marks') merged[k] = from[k] ?? merged[k];
+  }
   const union = (k, cap, total) => { const out = []; let n = 0; for (const x of snaps.flatMap(s => s[k] || [])) { if (out.includes(x) || out.length >= cap || (total && n + x.length > total)) continue; out.push(x); n += x.length + 1; } return out; };
   merged.figures = union('figures', 40, 3000);
+  merged.images = []; for (const im of snaps.flatMap(x => x.images || [])) if (merged.images.length < 3 && !merged.images.some(o => o.src && o.src === im.src)) merged.images.push(im);
   merged.highlights = union('highlights', 30);
   merged.struck = [...new Set(snaps.flatMap(s => s.struck || []))].sort();
   for (const k of ['timeSpent', 'difficulty', 'confidence', 'contentCategory', 'foundationalConcept', 'skill', 'subject']) if (merged[k] == null) merged[k] = snaps.map(s => s[k]).find(v => v != null && v !== '') ?? merged[k];
@@ -133,8 +141,8 @@ async function scanOnce(force) {
   if (!force && sig === page.sig) return;
   const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
   const m = SITES.find(([re]) => re.test(snap.host));
+  if (newQuestion) stashQuestion(page.snap); // save the question being left, before `page` points at the new one
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) stashQuestion(page.snap);
   if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; if (!restoreQuestion(snap)) guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
@@ -342,11 +350,40 @@ async function logQuestion() {
     if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardsMade) { showTab('card'); genCards(); } // missed: draft cards for you to pick from
   } catch (e) { toast(e.message, 'bad'); }
 }
-// Streams one tutor reply. onText gets the text so far. Throws on server/stream errors.
-async function streamTutor(question, ctx, onText, onAction) {
-  const r = await fetch(base() + '/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': cfg.key }, body: JSON.stringify({ question, context: ctx, ...(ctx?.no_store ? { tools: false } : {}) }) });
+// Figure images of the current page, fetched and shrunk by the service worker (memory only: never stored, never put in the context text).
+// Returns { images, failed, error } and remembers a fully successful result for this page so follow-up questions do not download again.
+let figCache = null;
+async function figureImages() {
+  const s = page.snap, want = s?.images || [];
+  if (!want.length) return { images: [], failed: [] };
+  const key = `${s.url}|${want.map(i => i.src || `${i.kind}@${i.x},${i.y},${i.w}x${i.h}`).join('|')}`;
+  if (figCache?.key === key) return figCache.res;
+  let res;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    res = await chrome.runtime.sendMessage({ type: 'ascend:figures', images: want, tabId: tab?.id, windowId: tab?.windowId });
+    if (!res || !Array.isArray(res.images)) throw new Error('no answer from the extension worker');
+  } catch (e) { res = { images: [], failed: [`${want.length} figure(s): ${e.message}`] }; }
+  figCache = res.failed.length ? null : { key, res };
+  return res;
+}
+// One line telling the student whether the figure pictures reached the tutor. Empty when the page has none.
+function figureNote(fig, server) {
+  const bits = [];
+  if (fig?.failed?.length) bits.push(`could not read ${fig.failed.length} figure image(s) (${fig.failed.join('; ').slice(0, 200)})`);
+  if (server && server.attached && !server.sent) bits.push(`the tutor could not use the image${server.attached > 1 ? 's' : ''} (${String(server.error || 'unknown error').slice(0, 160)})`);
+  return bits.length ? `Figure not sent: ${bits.join('; ')}. Answered from the page text only.` : '';
+}
+// Streams one tutor reply. onText gets the text so far. Throws on server/stream errors. `images` = [{media_type,data}] figure pictures.
+async function streamTutor(question, ctx, onText, onAction, images = []) {
+  const post = imgs => fetch(base() + '/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': cfg.key }, body: JSON.stringify({ question, context: ctx, ...(imgs.length ? { images: imgs } : {}), ...(ctx?.no_store ? { tools: false } : {}) }) });
+  let r = await post(images), refused = null;
+  if (!r.ok && images.length && [400, 413].includes(r.status)) { // the app refused the pictures (too big, wrong type): ask again with the text alone and say so
+    refused = (await r.json().catch(() => ({}))).error || `HTTP ${r.status}`;
+    r = await post([]);
+  }
   if (!r.ok) throw new Error((await r.json()).error);
-  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', citations = null;
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', text = '', citations = null, figures = null;
   for (;;) {
     const { value, done } = await rd.read(); if (done) break;
     buf += dec.decode(value, { stream: true }); let i;
@@ -356,10 +393,11 @@ async function streamTutor(question, ctx, onText, onAction) {
       if (type === 'text') { text += data; onText?.(text.replace(/```action[\s\S]*?```/g, '').replace(/```action[\s\S]*$/, '').trimEnd()); }
       if (type === 'action') onAction?.(data);
       if (type === 'error') throw new Error(data.error);
-      if (type === 'done') { if (typeof data.text === 'string') { text = data.text; onText?.(text); } if (data.citations?.length) citations = data.citations; }
+      if (type === 'done') { if (typeof data.text === 'string') { text = data.text; onText?.(text); } if (data.citations?.length) citations = data.citations; figures = data.figures || null; }
     }
   }
-  return { text, citations };
+  if (refused) figures = { attached: images.length, sent: false, error: refused };
+  return { text, citations, figures };
 }
 // A change the tutor proposed. Nothing happens until you press Apply; the server runs it once.
 function actionCard(a) {
@@ -383,11 +421,15 @@ async function askTutor(question) {
   const q = (question ?? $('ask').value).trim(); if (!q) return;
   const out = $('answer'); out.className = 'answer'; out.textContent = 'Thinking…';
   const ctx = { screen: `browser: ${page.label}`, detail: page.snap?.title?.slice(0, 120) };
+  let fig = { images: [], failed: [] };
   if ($('sendpage').checked) { const pc = pageContext(12000); if (pc) ctx.question = pc; }
   if (page.guesses[0]) ctx.concept_name = page.guesses[0].name;
   $('asktutor').disabled = true;
   try {
-    const r = await streamTutor(q, ctx, t => { out.textContent = t; out.scrollTop = out.scrollHeight; }, a => out.after(actionCard(a)));
+    if ($('sendpage').checked) { out.textContent = 'Reading figures…'; fig = await figureImages(); out.textContent = 'Thinking…'; }
+    const r = await streamTutor(q, ctx, t => { out.textContent = t; out.scrollTop = out.scrollHeight; }, a => out.after(actionCard(a)), fig.images);
+    const note = figureNote(fig, r.figures);
+    if (note) out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: note }));
     if (r.citations) out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: 'From your vault: ' + r.citations.map(c => c.title).join(', ') }));
     if (question == null) $('ask').value = '';
   } catch (e) { out.textContent = e.message; } finally { $('asktutor').disabled = false; }
@@ -433,7 +475,10 @@ async function analyze(auto) {
   const btns = [$('analyze'), $('analyzelog')]; btns.forEach(b => { b.disabled = true; });
   const old = $('analyze').textContent; $('analyze').textContent = 'Analyzing…';
   try {
-    const r = parseAnalysis((await streamTutor(ANALYZE_PROMPT, ctx)).text);
+    const fig = await figureImages();
+    const sr = await streamTutor(ANALYZE_PROMPT, ctx, undefined, undefined, fig.images);
+    const note = figureNote(fig, sr.figures); if (note) toast(note, 'bad');
+    const r = parseAnalysis(sr.text);
     if (!r) throw new Error('The AI did not return the three notes. Try again.');
     if (q !== myQ || page.snap?.stem !== s.stem) return; // moved to another question meanwhile: drop the stale draft
     if (slow && !/\b(time|timing|seconds?|slow|pace)\b/i.test(r.move_528)) r.move_528 = `Timing: ${secs} s vs about ${PACE_SEC} s target. Decide faster: predict the answer first, eliminate, and if still stuck at ~${PACE_SEC} s pick the best remaining choice, flag it, and move on. ` + r.move_528;

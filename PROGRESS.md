@@ -315,3 +315,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.39: side panel no longer jumps back up while scrolling (text box auto-resize restores scroll).
 - 0.15.40: side panel keeps a draft per question; leaving the tab and coming back restores what you typed.
 - 0.15.41: extension reads full passage (12k, other frames), figure/table text, highlights, struck choices, time/difficulty/confidence/category/skill labels; tutor context cap 12000; image sending Not built.
+- 0.15.42: tutor receives figure images (fetched or screenshotted, never stored); choices merged from the frame with the most; fixed draft stash bug skipping concept guess on new questions.

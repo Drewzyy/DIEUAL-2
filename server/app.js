@@ -16,7 +16,7 @@ import { indexVault, searchVault, readNote, coverage } from './engine/vault.js';
 import { askTutor, routeModel } from './engine/tutor.js';
 import { confirmProposal } from './engine/tutor-tools.js';
 import { generateQuestion, listGenerated, revealKey, suggestCard } from './engine/generator.js';
-import { createClaude, installClaude, MODELS } from './engine/claude.js';
+import { createClaude, installClaude, MODELS, normalizeImages } from './engine/claude.js';
 import { createProviders } from './engine/providers.js';
 import { createDrill } from './engine/drill.js';
 import * as G from './engine/gcal.js';
@@ -351,16 +351,19 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   }
 
   async function tutorStream(req, res) {
-    let body; try { body = await readBody(req); } catch (e) { return json(res, 400, { error: e.message }); }
+    // Up to 3 figure images of 4 MB each arrive base64-encoded in the JSON body: this route alone gets a 20 MB limit (the default is 16 MB).
+    let body; try { body = await readBody(req, 20_000_000); } catch (e) { return json(res, e.status === 413 ? 413 : 400, { error: e.message }); }
     if (!body.question?.trim()) return json(res, 400, { error: 'question required' });
+    let images; try { images = normalizeImages(body.images); } catch (e) { return json(res, 400, { error: e.message }); }
+    if (body.context && typeof body.context === 'object') delete body.context.images; // never part of the stored context
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     const ac = new AbortController(); res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     const send = (ev, d) => res.write(`event: ${ev}\ndata: ${JSON.stringify(d)}\n\n`);
     try {
-      const r = await askTutor({ db, vaultDir, question: body.question, ctx: body.context || {}, history: body.history || [], runClaude: ai.run, signal: ac.signal,
+      const r = await askTutor({ db, vaultDir, question: body.question, ctx: body.context || {}, history: body.history || [], images, runClaude: ai.run, signal: ac.signal,
         toolEnv: body.tools === false || body.context?.no_store ? null : { db, vaultDir, ankiClient }, onAction: a => send('action', a),
         onText: t => send('text', t) });
-      send('done', { text: r.text, model: r.model, tier: r.tier, citations: r.citations, firstTokenMs: r.firstTokenMs, offline: !!r.offline, teaching: r.teaching || null, method: r.method || null });
+      send('done', { text: r.text, model: r.model, tier: r.tier, citations: r.citations, firstTokenMs: r.firstTokenMs, offline: !!r.offline, figures: r.figures || null, teaching: r.teaching || null, method: r.method || null });
     } catch (e) { send('error', { error: e.message }); }
     res.end();
   }

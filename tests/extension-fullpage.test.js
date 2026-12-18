@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const reader = fs.readFileSync(path.join(root, 'extension/reader.js'), 'utf8').replace(/^export /gm, '');
 const panel = fs.readFileSync(path.join(root, 'extension/sidepanel.js'), 'utf8').replace(/\r\n/g, '\n');
+const sw = fs.readFileSync(path.join(root, 'extension/sw.js'), 'utf8').replace(/\r\n/g, '\n');
 let chromium = null, skip = false;
 try { chromium = createRequire(import.meta.url)('playwright').chromium; if (!fs.existsSync(chromium.executablePath())) skip = 'Chromium not installed'; } catch { skip = 'Playwright not installed'; }
 
@@ -101,4 +102,58 @@ test('panel caps are 12000 and detected fields feed the autofill without overrid
   assert.ok(!/3900/.test(panel));
   assert.match(panel, /s\.confidence && !userTouched\.conf/);
   assert.match(panel, /Also detected:/);
+});
+
+// ---- answer choices and figure images across frames ----
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const CHOICES_FRAME = `<main><p>Which statement about the invented flask is best supported by Figure 1?</p>
+<ul><li>A. The rate doubles when the flask volume doubles, because the invented catalyst is not saturated</li><li>B. The rate is unchanged by flask size, which means the catalyst is fully saturated at every volume tested</li>
+<li>C. The rate falls as the flask grows, since the invented reagent is diluted below its binding constant</li><li>D. Nothing can be concluded without a second invented trial at a different temperature</li></ul></main>`;
+const PASSAGE_FRAME = `<main><p>${para(20)}</p><figure><img alt="Bar chart of invented rate versus flask size" width="300" height="200" src="${PIXEL}"><figcaption>Figure 1. Invented rate by flask size</figcaption></figure>
+<img alt="Company logo" width="300" height="120" src="${PIXEL}#logo"><img alt="tick" width="24" height="24" src="${PIXEL}#tick"></main>`;
+
+test('choices in one frame, passage + <img> figure in another: merged context keeps the full choice text, passage and the figure image', { skip }, async () => {
+  const mergeFrames = fn('mergeFrames');
+  const a = await read(CHOICES_FRAME), b = await read(PASSAGE_FRAME);
+  a.frame = false; b.frame = true; b.url = 'u2';
+  for (const order of [[a, b], [b, a]]) {
+    const m = mergeFrames(order.map(result => ({ result })));
+    assert.deepEqual(Object.keys(m.choices), ['A', 'B', 'C', 'D']);
+    assert.equal(m.choices.D, 'Nothing can be concluded without a second invented trial at a different temperature');
+    assert.match(m.passage, /Segment 0 of the invented passage/); assert.equal(m.kind, 'passage-question');
+    assert.equal(m.images.length, 1, 'one real figure: the logo and the 24px tick are skipped');
+    assert.match(m.images[0].src, /^data:image\/gif/); assert.ok(m.images[0].w >= 80 && m.images[0].h >= 80);
+    const body = /function pageContext[\s\S]*?\n}\n/.exec(panel)[0];
+    const out = new Function('page', 'pick', body + 'return pageContext;')({ snap: m }, {})(12000);
+    for (const c of Object.values(m.choices)) assert.ok(out.includes(c), `choice text missing from context: ${c}`);
+    for (const l of ['A. The rate doubles', 'B. The rate is unchanged', 'C. The rate falls', 'D. Nothing can be concluded']) assert.ok(out.includes(l), l);
+    assert.match(out, /Figure 1\. Invented rate by flask size/);
+  }
+  // a frame with all the choices is used when the best-ranked frame only saw some of them
+  const m2 = mergeFrames([{ result: { kind: 'passage-question', frame: false, length: 9000, text: 'x'.repeat(2000), stem: 'Stem here?', choices: { A: 'only a' }, figures: [], highlights: [], struck: [] } },
+    { result: { kind: 'question', frame: true, length: 100, stem: null, choices: { A: 'aa', B: 'bb', C: 'cc', D: 'dd' }, figures: [], highlights: [], struck: [] } }]);
+  assert.deepEqual(Object.keys(m2.choices), ['A', 'B', 'C', 'D']);
+});
+
+test('reader images: at most 3, sizeable figures only; icons, logos, nav chrome and duplicates are left out', { skip }, async () => {
+  const imgs = n => Array.from({ length: n }, (_, i) => `<img alt="Plot ${i}" width="200" height="150" src="${PIXEL}#p${i}">`).join('');
+  const s = await read(`<nav><img alt="Plot nav" width="200" height="150" src="${PIXEL}#nav"></nav><main><img alt="x" width="79" height="200" src="${PIXEL}#thin">
+    <img class="site-icon" width="200" height="200" src="${PIXEL}#i"><svg width="200" height="150"><rect width="200" height="150"/></svg>${imgs(5)}</main>`);
+  assert.equal(s.images.length, 3);
+  assert.deepEqual(s.images.map(i => i.kind), ['svg', 'img', 'img']);
+  assert.equal(s.images[0].src, null, 'inline svg has no address: it is captured from the screen');
+  assert.ok(s.images.every(i => i.w >= 80 && i.h >= 80 && i.vw > 0 && i.vh > 0));
+  assert.ok(!s.images.some(i => /#(nav|thin|i)$/.test(i.src || '')));
+  assert.deepEqual((await read('<main><p>No pictures here.</p></main>')).images, []);
+});
+
+test('service worker helpers: long edge capped at 1568 px, screenshot crop scales with the device and needs the figure on screen', () => {
+  const fitSize = new Function(/function fitSize[\s\S]*?\n}\n/.exec(sw)[0] + 'return fitSize;')();
+  const cropBox = new Function(/function cropBox[\s\S]*?\n}\n/.exec(sw)[0] + 'return cropBox;')();
+  assert.deepEqual(fitSize(3136, 1568, 1568), { w: 1568, h: 784 }); assert.deepEqual(fitSize(800, 600, 1568), { w: 800, h: 600 });
+  assert.deepEqual(fitSize(1000, 4000, 1568), { w: 392, h: 1568 });
+  assert.deepEqual(cropBox({ x: 100, y: 50, w: 300, h: 200 }, 1000, 800, 2000), { sx: 200, sy: 100, sw: 600, sh: 400 }); // dpr 2
+  assert.deepEqual(cropBox({ x: 900, y: 50, w: 300, h: 200 }, 1000, 800, 1000), null, 'mostly off screen');
+  assert.deepEqual(cropBox({ x: -50, y: 0, w: 300, h: 100 }, 1000, 800, 1000), { sx: 0, sy: 0, sw: 250, sh: 100 }, 'partly off the left edge is clipped');
+  assert.match(sw, /--input-format|createImageBitmap/); assert.match(sw, /FIG_MAX_EDGE = 1568/); assert.match(sw, /captureVisibleTab/);
 });

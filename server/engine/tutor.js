@@ -4,7 +4,7 @@ import { conceptMastery, errorPatterns, getProfile } from './services.js';
 import { tx } from '../db.js';
 import { resourceLine } from './arsenal.js';
 import { TOOLS, TOOL_PROMPT, catalogText, parseAction, vet, runRead, propose, clip } from './tutor-tools.js';
-import { MODELS, runClaude as defaultRunClaude } from './claude.js';
+import { MODELS, runClaude as defaultRunClaude, normalizeImages } from './claude.js';
 import { resolveConcept, pickMethod, recordMethodUse, METHOD_PROMPT } from './methods.js';
 
 export { MODELS };
@@ -94,10 +94,12 @@ const offlineReason = e => e.code === 'not_installed'
 
 /** Streams text chunks via onText. Returns {text, model, usage, firstTokenMs}. Runs through the local Claude Code CLI (no API key). */
 // Never persist question stems or passages (copyrighted qbank text); keep only metadata.
-const storedCtx = ({ question, passage, figures, highlights, explanation, choices, ...rest }) => rest;
+// Figure images are never stored either: they live only in memory for the one model call.
+const storedCtx = ({ question, passage, figures, highlights, explanation, choices, images, ...rest }) => rest;
 
 export const MAX_TOOL_STEPS = 4;
-export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, onAction, runClaude = defaultRunClaude, signal, toolEnv = null }) {
+export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, onAction, runClaude = defaultRunClaude, signal, toolEnv = null, images = [] }) {
+  images = normalizeImages(images);
   const plan = teachingPlan(question, history, ctx);
   // Teaching turns stay small: at most one short note, and never the 'deep' tier unless the student asked for depth.
   const routed = routeModel(question, ctx), tier = plan && routed === 'deep' && ctx.depth !== 'deep' ? 'standard' : routed, model = MODELS[tier];
@@ -108,16 +110,26 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
   const system = toolEnv ? `${baseSystem}\n\n${TOOL_PROMPT}${catalogText()}${plan ? '\nThis is a teaching turn: read tools only.' : ''}` : baseSystem;
   const conversation = ctx.conversation || 'default';
   const past = history.slice(-10).map(m => `<${m.role === 'assistant' ? 'tutor' : 'student'}>${String(m.content).slice(0, 6000)}</${m.role === 'assistant' ? 'tutor' : 'student'}>`).join('\n');
-  const prompt = `${contextText}\n\n${past ? `<conversation_so_far>\n${past}\n</conversation_so_far>\n\n` : ''}<question>${question}</question>`;
-  let r;
-  try { r = await runClaude({ model, system, prompt, onText, signal }); }
-  catch (e) {
+  const promptFor = (n, note = '') => `${contextText}\n\n${n ? `<attachments>${n} figure image${n > 1 ? 's are' : ' is'} attached to this message. They are the figures from the student's page: look at them and use them.</attachments>\n\n` : ''}${note}${past ? `<conversation_so_far>\n${past}\n</conversation_so_far>\n\n` : ''}<question>${question}</question>`;
+  let prompt = promptFor(images.length);
+  let r, figures = { attached: images.length, sent: images.length > 0, error: null };
+  try {
+    try { r = await runClaude({ model, system, prompt, onText, signal, ...(images.length ? { images } : {}) }); }
+    catch (e) {
+      // The image call failed for a reason that is not "Claude is unavailable": retry once with text only, and say so (never silent).
+      if (!images.length || OFFLINE_CODES.has(e.code) || ['aborted', 'timeout'].includes(e.code)) throw e;
+      figures = { attached: images.length, sent: false, error: e.message };
+      prompt = promptFor(0, '<attachments>A figure image from the page could not be attached; do not claim to see it. Work from the text and say what you cannot verify.</attachments>\n\n');
+      images = [];
+      r = await runClaude({ model, system, prompt, onText, signal });
+    }
+  } catch (e) {
     if (!OFFLINE_CODES.has(e.code)) throw e;
     const text = citations.length
       ? `${offlineReason(e)} Relevant notes from your vault:\n\n${citations.map(c => `- [[${c.title}]] (${c.verification})`).join('\n')}\n\nSet up Claude in Settings → AI (Claude login) to enable the tutor.`
       : `${offlineReason(e)} No vault notes matched either. Set up Claude in Settings → AI (Claude login).`;
     onText?.(text);
-    return { text, model: null, tier, citations, offline: true };
+    return { text, model: null, tier, citations, offline: true, figures: { attached: figures.attached, sent: false, error: null } };
   }
   let { text, usage = {}, firstTokenMs = null } = r; const usedModel = r.model || model;
   const actions = [];
@@ -138,7 +150,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
       let res; try { res = clip(await runRead(toolEnv, v.tool, v.args), TOOLS[v.tool].clip); } catch (e) { res = `error: ${e.message}`; }
       transcript += `\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`;
       onText?.('\n\n');
-      const r2 = await runClaude({ model: MODELS.fast, system, prompt: transcript, onText, signal });
+      const r2 = await runClaude({ model: MODELS.fast, system, prompt: transcript, onText, signal, ...(images.length ? { images } : {}) });
       turnText = r2.text;
       usage = { input_tokens: (usage.input_tokens || 0) + (r2.usage?.input_tokens || 0), output_tokens: (usage.output_tokens || 0) + (r2.usage?.output_tokens || 0) };
     }
@@ -151,7 +163,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
     ins.run(conversation, 'assistant', text, usedModel, null, JSON.stringify(citations), usage.input_tokens ?? null, usage.output_tokens ?? null, firstTokenMs);
     if (method && text.trim()) recordMethodUse(db, methodConcept, method, conversation);
   });
-  return { text, model: usedModel, tier, citations, usage, firstTokenMs, teaching: plan ? { stage: plan.stage, hints_given: plan.hintsGiven } : null, method: method && text.trim() ? method : null, actions };
+  return { text, model: usedModel, tier, citations, usage, firstTokenMs, figures, teaching: plan ? { stage: plan.stage, hints_given: plan.hintsGiven } : null, method: method && text.trim() ? method : null, actions };
 }
 
 /** Non-streaming JSON call used by the question generator/verifier and card suggestion. */

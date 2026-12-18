@@ -22,11 +22,44 @@ export const SAFE_FLAGS = [
   '--no-session-persistence',
 ];
 
-/** Argument vector for one call. Fixed flags + model + system prompt only: the user's content goes on stdin. */
-export function buildArgs({ model = MODELS.fast, system, stream = true } = {}) {
+// ---- Images (tutor figures) ----
+// The CLI only takes images as content blocks of a stream-json user message on stdin, which requires stream-json output too.
+// Images exist in memory for the one call: they are never written to disk, the database or logs.
+export const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+export const MAX_IMAGES = 3;
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAGIC = { 'image/jpeg': b => b[0] === 0xff && b[1] === 0xd8, 'image/png': b => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  'image/gif': b => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46, 'image/webp': b => b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' };
+const imgError = message => Object.assign(new Error(message), { status: 400, code: 'bad_image' });
+/** Validates the client's `images` array: [{media_type, data(base64)}]. Returns a clean copy or throws a 400 error. */
+export function normalizeImages(images) {
+  if (images == null) return [];
+  if (!Array.isArray(images)) throw imgError('images must be a list');
+  if (images.length > MAX_IMAGES) throw imgError(`at most ${MAX_IMAGES} images`);
+  return images.map((im, i) => {
+    const type = String(im?.media_type || '').toLowerCase(), data = im?.data;
+    if (!IMAGE_TYPES.includes(type)) throw imgError(`image ${i + 1}: media_type must be one of ${IMAGE_TYPES.join(', ')}`);
+    if (typeof data !== 'string' || !data || data.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw imgError(`image ${i + 1}: data must be base64`);
+    const bytes = Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+    if (bytes > MAX_IMAGE_BYTES) throw imgError(`image ${i + 1} is larger than ${MAX_IMAGE_BYTES / 1048576} MB`);
+    if (!MAGIC[type](Buffer.from(data.slice(0, 24), 'base64'))) throw imgError(`image ${i + 1}: the bytes are not a ${type} file`);
+    return { media_type: type, data };
+  });
+}
+/** The one stdin line for an image call: a stream-json user message with the images first, then the text. */
+export function userMessageLine(prompt, images) {
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: [
+    ...images.map(im => ({ type: 'image', source: { type: 'base64', media_type: im.media_type, data: im.data } })),
+    { type: 'text', text: String(prompt ?? '') }] } }) + '\n';
+}
+
+/** Argument vector for one call. Fixed flags + model + system prompt only: the user's content goes on stdin.
+ * `images: true` switches stdin to stream-json (and forces stream-json output, which the CLI requires with it). */
+export function buildArgs({ model = MODELS.fast, system, stream = true, images = false } = {}) {
   const args = ['-p', '--model', model];
-  if (stream) args.push('--output-format', 'stream-json', '--verbose', '--include-partial-messages');
+  if (stream || images) args.push('--output-format', 'stream-json', '--verbose', '--include-partial-messages');
   else args.push('--output-format', 'json');
+  if (images) args.push('--input-format', 'stream-json');
   args.push(...SAFE_FLAGS);
   if (system) args.push('--system-prompt', system);
   return args;
@@ -92,11 +125,12 @@ const shellQuote = (s, what) => {
  * created ourselves; the system prompt and MCP config go through files (`--system-prompt-file`, `--mcp-config <file>`) so no
  * free text and no JSON (quotes) ever sits on a cmd.exe command line. The prompt stays on stdin.
  */
-export function buildShellArgs({ model = MODELS.fast, system, stream = true, dir } = {}) {
+export function buildShellArgs({ model = MODELS.fast, system, stream = true, dir, images = false } = {}) {
   if (!/^[A-Za-z0-9._\[\]-]{1,64}$/.test(model)) throw Object.assign(new Error(`model alias not allowed through the Windows shell: ${model}`), { code: 'claude_error' });
   const file = (name, text) => { const f = path.join(dir, name); fs.writeFileSync(f, text); return shellQuote(f, 'the temp path'); };
   const args = ['-p', '--model', model];
-  if (stream) args.push('--output-format', 'stream-json', '--verbose', '--include-partial-messages'); else args.push('--output-format', 'json');
+  if (stream || images) args.push('--output-format', 'stream-json', '--verbose', '--include-partial-messages'); else args.push('--output-format', 'json');
+  if (images) args.push('--input-format', 'stream-json');
   args.push('--tools', '""', '--strict-mcp-config', '--mcp-config', file('mcp.json', '{"mcpServers":{}}'), '--disable-slash-commands', '--setting-sources', '""', '--no-session-persistence');
   if (system) args.push('--system-prompt-file', file('system.txt', system));
   return args;
@@ -129,25 +163,27 @@ const AUTH_RE = /not logged in|please run \/?login|\/login|invalid api key|authe
 const aiError = (code, message, extra = {}) => Object.assign(new Error(message), { code, status: code === 'timeout' || code === 'aborted' ? 504 : 412, ...extra });
 
 /**
- * Run one prompt through `claude -p`. `prompt` is written to stdin. Streams text deltas to onText.
+ * Run one prompt through `claude -p`. `prompt` is written to stdin (with `images`: one stream-json user message holding the images and the prompt). Streams text deltas to onText.
  * Resolves {text, model, usage, firstTokenMs}. Rejects with err.code in
  * 'not_installed' | 'not_signed_in' | 'timeout' | 'aborted' | 'claude_error'.
  */
-export function runClaude({ model = MODELS.fast, system, prompt, onText, signal, timeoutMs = 180_000, bin, shell, platform = process.platform, spawnImpl = spawn, env = childEnv(), cwd, argv, onToolUse } = {}) {
+export function runClaude({ model = MODELS.fast, system, prompt, onText, signal, timeoutMs = 180_000, bin, shell, platform = process.platform, spawnImpl = spawn, env = childEnv(), cwd, argv, onToolUse, images } = {}) {
   // argv: a complete, pre-built argument vector (used by the calendar courier, which must allow exactly its connector's tools).
   // onToolUse(name): called for every tool call the model makes; returning false kills the child (defence in depth on top of --allowedTools).
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(aiError('aborted', 'cancelled'));
+    let imgs = null;
+    if (images?.length) { try { imgs = normalizeImages(images); } catch (e) { return reject(aiError('claude_error', e.message)); } }
     let child;
     const r = bin == null ? resolveClaude() : { bin, shell: !!shell };
     try {
       if (r.shell && argv) throw Object.assign(new Error('this feature needs the native Claude Code install (claude.exe), not the npm .cmd shim'), { code: 'claude_error' });
       if (r.shell) { // npm .cmd shim on Windows: constant args only, free text goes through files (see buildShellArgs)
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ascend-claude-args-'));
-        try { child = spawnImpl(shellQuote(r.bin, 'the claude path'), buildShellArgs({ model, system, dir }), { cwd: cwd || workDir(), env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+        try { child = spawnImpl(shellQuote(r.bin, 'the claude path'), buildShellArgs({ model, system, dir, images: !!imgs }), { cwd: cwd || workDir(), env, shell: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
         catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
         child.once?.('close', () => fs.rmSync(dir, { recursive: true, force: true }));
-      } else child = spawnImpl(r.bin, argv || buildArgs({ model, system }), { cwd: cwd || workDir(), env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      } else child = spawnImpl(r.bin, argv || buildArgs({ model, system, images: !!imgs }), { cwd: cwd || workDir(), env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) { return reject(e.code === 'ENOENT' ? aiError('not_installed', 'Claude Code is not installed') : aiError('claude_error', e.message)); }
     const t0 = Date.now();
     let text = '', firstTokenMs = null, usage = {}, resolvedModel = null, resultLine = null, buf = '', stderr = '', settled = false;
@@ -191,7 +227,7 @@ export function runClaude({ model = MODELS.fast, system, prompt, onText, signal,
       finish(resolve, { text, finalText: typeof resultLine?.result === 'string' ? resultLine.result : text, model: resolvedModel || model, usage, firstTokenMs });
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(prompt ?? '');
+    child.stdin.end(imgs && !argv ? userMessageLine(prompt, imgs) : prompt ?? '');
   });
 }
 
