@@ -103,3 +103,12 @@ test('reader: a single highlighted row is read as the pick, with no invented cor
   const s = await run(page, 'highlight-only.html', 'readPage');
   assert.equal(s.chosen, 'C'); assert.equal(s.correct, null);
 }));
+
+test('reader: answer-choice buttons (letter/text divs, is-selected, correct + icon-check), hidden cards skipped', { skip }, () => withPage(async page => {
+  const s = await run(page, 'officialprep-like.html', 'readPage');
+  assert.deepEqual(Object.keys(s.choices), ['A', 'B', 'C', 'D']);
+  assert.equal(s.choices.B, 'No, beta reason');
+  assert.equal(s.chosen, 'B'); assert.equal(s.correct, 'A');
+  assert.equal(s.detection.choices, 'buttons');
+  assert.match(s.stem, /FIXTURE-STEM-SIGMA/);
+}));

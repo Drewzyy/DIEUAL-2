@@ -42,6 +42,23 @@ export function readPage() {
   const cap1 = s => s.slice(0, 420);
   const visibleText = el => clean(el.innerText || '');
   let choices = {}, groupEl = null;
+  const isSeqEarly = obj => { const ls = Object.keys(obj).sort(); return ls.length >= 3 && ls.every((l, i) => l === 'ABCDE'[i]); };
+  // S0: answer-choice buttons (mcatofficialprep.org Vue app). Only visible wrappers, so hidden cards are skipped.
+  let s0Chosen = null, s0Correct = null, s0Stem = null;
+  for (const w of document.querySelectorAll('.answer-button-wrapper')) {
+    if (!visible(w)) continue;
+    const letter = clean(w.querySelector('.answer-choice-value')?.textContent || '').replace(/[^A-E]/g, '');
+    const txt = clean(w.querySelector('.answer-choice-text')?.innerText || '');
+    if (!/^[A-E]$/.test(letter) || !txt || choices[letter]) continue;
+    choices[letter] = { text: cap1(txt), el: w };
+    if (w.classList.contains('is-selected') || w.querySelector('button[aria-pressed="true"]')) s0Chosen = letter;
+    if (w.classList.contains('correct') || w.querySelector('.icon-check')) s0Correct = letter;
+  }
+  if (Object.keys(choices).length) {
+    const q = [...document.querySelectorAll('#content-question-start')].find(visible);
+    if (q) s0Stem = clean(q.innerText).slice(0, 1200) || null;
+  }
+  if (!isSeqEarly(choices)) { choices = {}; s0Chosen = s0Correct = s0Stem = null; } else detection.choices = 'buttons';
   // S1: elements whose own text starts with an "A." / "(B)" style marker.
   for (const el of document.querySelectorAll('li, label, [role="radio"], [role="option"], [class*="choice" i], [class*="answer" i], [class*="option" i], tr, div, p')) {
     if (el.children.length > 6 || (el.textContent || '').length > 600 || !visible(el)) continue; // cheap length test before layout work
@@ -49,8 +66,9 @@ export function readPage() {
     const m = choiceRe.exec(t);
     if (m && !t.includes('\n\n') && !/\n\s*\(?[B-E][.)]\s/.test(t) && t.length < 420 && !choices[m[1]]) choices[m[1]] = { text: clean(m[2]), el };
   }
-  const isSeq = obj => { const ls = Object.keys(obj).sort(); return ls.length >= 3 && ls.every((l, i) => l === 'ABCDE'[i]); };
-  if (isSeq(choices)) detection.choices = 'prefix';
+  const isSeq = isSeqEarly;
+
+  if (!detection.choices && isSeq(choices)) detection.choices = 'prefix';
   // S2: structure. Radio groups, role=radiogroup/listbox, ordered/unordered lists, and sibling blocks with choice-like classes.
   const MARKER_CLS = /(^|[\s_-])(letter|label|marker|key|index|bullet|prefix|ordinal|choice-?id)([\s_-]|$)/i;
   const CHOICE_CLS = /choice|option|answer|distractor|response|alternative/i;
@@ -99,7 +117,7 @@ export function readPage() {
     }
     let best = null;
     for (const items of candidates) { const g = groupFromItems(items); if (g && (!best || Object.keys(g).length > Object.keys(best).length)) best = g; }
-    if (best) { choices = best; detection.choices = 'structure'; }
+    if (best && detection.choices !== 'buttons') { choices = best; detection.choices = 'structure'; }
   }
   if (Object.keys(choices).length < 3) for (const line of text.split('\n')) {
     const m = choiceRe.exec(line);
@@ -187,7 +205,8 @@ export function readPage() {
     out.sig = [...out.set].sort().join(';');
     return out;
   };
-  let chosen = null, correct = null;
+  let chosen = s0Chosen, correct = s0Correct;
+  if (chosen) detection.chosen = 'buttons'; if (correct) detection.correct = 'buttons';
   const choiceMarks = {};
   // widen each choice to its whole answer row (icons and colour often sit on a sibling or wrapper), stopping before it swallows another choice
   const rowEl = {};
@@ -305,7 +324,8 @@ export function readPage() {
   detection.crumbs = breadcrumb.length;
 
   // ---------- stem: dedicated element, text before the first choice, then the blocks above the choice list ----------
-  let stem = null, passage = null;
+  let stem = s0Stem, passage = null;
+  if (stem) detection.stem = 'buttons';
   if (sequential) {
     const idx = text.search(new RegExp(`(^|\\n)\\s*\\(?${letters[0]}[\\).:]\\s`));
     if (idx > 0) {
