@@ -69,7 +69,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .sel.empty { color: var(--muted); border-left-color: var(--line); }
 
 /* tabs */
-.tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); margin-bottom: 12px; }
+.tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); margin-bottom: 12px; }
 .tabs button { border: 0; background: transparent; padding: 7px 0; border-radius: 9px; font-weight: 600; color: var(--muted); }
 .tabs button[aria-selected="true"] { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.18); }
 
@@ -140,7 +140,13 @@ input.auto, textarea.auto { border-color: color-mix(in srgb, var(--accent) 55%, 
 .tablewrap { overflow-x: auto; margin: 8px 0; }
 .imptable { border-collapse: collapse; font-size: 11px; width: 100%; }
 .imptable th, .imptable td { padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); text-align: left; white-space: nowrap; }
-select { width: 100%; }
+select { width: 100%; font: inherit; font-size: 13px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px 28px 8px 10px; appearance: none; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat; text-overflow: ellipsis; }
+select:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+select.auto { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.tabs button[hidden] { display: none; }
+.cols > .field { margin-top: 10px; min-width: 0; }
 #impresult { white-space: pre-line; }
 
 /* detected details + debug */

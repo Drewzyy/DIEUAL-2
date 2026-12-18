@@ -17,8 +17,14 @@ test('explain gate: pass only when the AI passes and lists nothing missing', () 
 
 test('analysis prompt asks for concept, ELI5, every choice, and timing', () => {
   const p = /const ANALYZE_PROMPT = `([\s\S]*?)`;/.exec(src)[1];
-  for (const k of ['ELI5', 'every other choice', 'TIMING', 'numbered steps']) assert.ok(p.includes(k), k);
+  for (const k of ['ELI5', 'every other choice', 'TIMING', 'numbered steps', 'Refer to the passage at', 'THINKING', 'seconds']) assert.ok(p.includes(k), k);
   assert.ok(!/at most 2 short sentences/.test(p), 'old length cap is gone');
   assert.match(src, /const PACE_SEC = 95;/);
   assert.match(src, /slow = secs > PACE_SEC \* 1\.5/);
+});
+
+test('AI notes wait for the student reasoning and Enter', () => {
+  assert.ok(!/analyze\(true\)/.test(src), 'no auto-draft on answer');
+  assert.match(src, /if \(!reason\) \{/);
+  assert.match(src, /e\.key === 'Enter' && !e\.shiftKey\) \{ e\.preventDefault\(\); analyze\(\)/);
 });

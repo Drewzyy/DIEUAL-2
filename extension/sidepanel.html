@@ -48,7 +48,7 @@
         <button class="btn sm" id="analyze" title="AI drafts: where your reasoning went wrong, the AAMC logic, and what a 528 scorer would do. Fills the Log tab; the question text is not saved.">Analyze my reasoning</button>
       </div>
       <details id="detail" class="detail" hidden>
-        <summary>What was detected <i class="opt">shown here only, never saved</i></summary>
+        <summary>What was detected</summary>
         <div id="detailbody"></div>
       </details>
       <div class="quick"><button id="debugdet" class="btn ghost sm" title="Copies the page's tag/class/role skeleton, with no text, so detection can be tuned for this site">Debug detection</button><button id="importpage" class="btn sm" hidden title="Read the table of questions on this results page, once, and import it">Import this page</button></div>
@@ -83,7 +83,7 @@
       </div>
       <div class="group-label">Confidence</div>
       <div class="seg" id="conf" role="radiogroup" aria-label="Confidence">
-        <button data-v="1" title="Guess">Guess</button><button data-v="2" title="Unsure">Unsure</button><button data-v="3" class="on" title="Fairly sure">Sure</button><button data-v="4" title="Certain">Certain</button>
+        <button data-v="1" title="Guess">Guess</button><button data-v="2" title="Unsure">Unsure</button><button data-v="3" class="on" title="Fairly sure">Sure</button>
       </div>
       <label class="field"><span>Concept</span><input id="concept" list="concepts" placeholder="Start typing… e.g. enzyme"></label>
       <datalist id="concepts"></datalist>
@@ -95,19 +95,19 @@
         <label class="field"><span>Question ID</span><input id="qid" placeholder="optional"></label>
         <label class="field"><span>Seconds</span><input id="secs" type="number" min="0" placeholder="—"></label>
       </div>
-      <label class="field"><span>My reasoning <i class="opt">optional, your own words</i></span><textarea id="reason" placeholder="Why you chose it, in the moment"></textarea></label>
-      <label class="field"><span>My reasoning gap <i class="opt">AI draft, edit freely</i></span><textarea id="gap" maxlength="2500" class="long" placeholder="Where the reasoning slipped"></textarea></label>
-      <label class="field"><span>AAMC logic <i class="opt">AI draft, edit freely</i></span><textarea id="aamc" maxlength="2500" class="long" placeholder="The reasoning the question is built around"></textarea></label>
-      <label class="field"><span>What a 528 scorer would do <i class="opt">AI draft, edit freely</i></span><textarea id="move528" maxlength="2500" class="long" placeholder="The move that gets this item"></textarea></label>
+      <label class="field"><span>My reasoning</span><textarea id="reason" placeholder="Why you chose it, in the moment. Press Enter to draft the notes below (Shift+Enter for a new line)"></textarea></label>
+      <label class="field"><span>My reasoning gap</span><textarea id="gap" maxlength="2500" class="long" placeholder="Where the reasoning slipped"></textarea></label>
+      <label class="field"><span>AAMC logic</span><textarea id="aamc" maxlength="2500" class="long" placeholder="The reasoning the question is built around"></textarea></label>
+      <label class="field"><span>What a 528 scorer would do</span><textarea id="move528" maxlength="2500" class="long" placeholder="The move that gets this item"></textarea></label>
       <div class="cols">
-        <label class="field"><span>Question type <i class="opt">AI draft</i></span><select id="qtype"><option value="">—</option><option value="main_idea">main idea</option><option value="detail">detail</option><option value="inference">inference</option><option value="function">function</option><option value="strengthen_weaken">strengthen weaken</option><option value="apply">apply</option><option value="tone_attitude">tone attitude</option><option value="data_interpretation">data interpretation</option><option value="experimental_design">experimental design</option><option value="calculation">calculation</option><option value="recall">recall</option></select></label>
-        <label class="field"><span>Answer was in <i class="opt">AI draft</i></span><select id="aloc"><option value="">—</option><option value="question_stem">question stem</option><option value="passage_intro">passage intro</option><option value="passage_middle">passage middle</option><option value="passage_conclusion">passage conclusion</option><option value="figure_or_table">figure or table</option><option value="methods">methods</option><option value="results">results</option><option value="outside_knowledge">outside knowledge</option></select></label>
+        <label class="field"><span>Question type</span><select id="qtype"><option value="">Pick one</option><option value="main_idea">main idea</option><option value="detail">detail</option><option value="inference">inference</option><option value="function">function</option><option value="strengthen_weaken">strengthen weaken</option><option value="apply">apply</option><option value="tone_attitude">tone attitude</option><option value="data_interpretation">data interpretation</option><option value="experimental_design">experimental design</option><option value="calculation">calculation</option><option value="recall">recall</option></select></label>
+        <label class="field"><span>Answer was in</span><select id="aloc"><option value="">Pick one</option><option value="question_stem">question stem</option><option value="passage_intro">passage intro</option><option value="passage_middle">passage middle</option><option value="passage_conclusion">passage conclusion</option><option value="figure_or_table">figure or table</option><option value="methods">methods</option><option value="results">results</option><option value="outside_knowledge">outside knowledge</option></select></label>
       </div>
-      <label class="field"><span>Where the passage gave it <i class="opt">AI draft, edit freely</i></span><textarea id="wherenote" maxlength="400" placeholder="Which part of the passage practically handed you the answer"></textarea></label>
+      <label class="field"><span>Where the passage gave it</span><textarea id="wherenote" maxlength="400" placeholder="Which part of the passage practically handed you the answer"></textarea></label>
       <p id="pathint" class="hint" hidden></p>
       <button id="analyzelog" class="btn sm wide" type="button">Draft the three AI fields</button>
       <div class="explainbox">
-        <div class="group-label">Explain it back <i class="opt">required before logging</i></div>
+        <div class="group-label">Explain it back</div>
         <label class="field"><span>In your own words: why your pick was wrong (or right), why the key is right, and why each other choice is wrong</span><textarea id="explain" class="long" maxlength="2000" placeholder="A is wrong because... C is right because the passage says... B and D fail because..."></textarea></label>
         <label class="field"><span>Next time I see ___, I will ___</span><input id="rule" maxlength="200" placeholder="Next time a stem says 'least likely', I will check each choice against the passage"></label>
         <button id="checkexp" class="btn sm wide" type="button">Check my explanation</button>
@@ -115,7 +115,6 @@
         <button id="skipexp" class="btn sm wide" type="button" hidden>Log anyway (marked as not approved)</button>
       </div>
       <button id="logq" class="btn primary wide">Log attempt</button>
-      <p class="hint"><span class="autodot"></span> Highlighted fields were filled from the page. Once the page shows your answer and the key, the AI drafts the notes; check them and hit Log attempt. Missed ones also get an Anki card. Saves your answer, timing, topic, the notes and a paraphrased summary of the question, never the copied question or explanation text.</p>
     </section>
 
     <!-- tutor -->

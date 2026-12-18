@@ -125,8 +125,7 @@ async function scanOnce(force) {
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
-  // answered and graded on the page: draft the AI notes and log it once, automatically
-  if (snap.chosen && snap.correct && !q.autoRan && $('sendpage').checked) { q.autoRan = true; showTab('log'); analyze(true); }
+  // AI notes wait for the student's own reasoning: they are drafted only after Enter in "My reasoning"
 }
 async function guessConcept() {
   const s = page.snap; if (!s) return;
@@ -147,8 +146,7 @@ function renderPage(s, msg) {
   if (s.qid) facts.append(el('span', 'fact', `ID ${s.qid}`));
   if (s.chosen) facts.append(el('span', 'fact' + (s.correct ? (s.chosen === s.correct ? ' good' : ' bad') : ''), `You: ${s.chosen}`));
   if (s.correct) facts.append(el('span', 'fact good', `Correct: ${s.correct}`));
-  if (s.hasExplanation) facts.append(el('span', 'fact', 'Explanation shown'));
-  for (const [k, v] of [['Subject', s.subject], ['System', s.system], ['Topic', s.topic]]) if (v) facts.append(el('span', 'fact', `${k}: ${v}`));
+  
   for (const g of page.guesses.slice(0, 2)) {
     const c = el('span', 'fact concept', `◆ ${g.name}${g.subject ? ` · ${g.subject}${g.chapter ? ` › ${g.chapter}` : ''}` : ''}`); c.title = 'Use this concept in the log';
     c.onclick = () => { const x = concepts.find(k => k.id === g.id); if (x) { $('concept').value = x.label; userTouched.concept = true; toast('Concept set'); } };
@@ -350,7 +348,7 @@ const PACE_SEC = 95; // real MCAT pace: about 95 s per question (59 in 95 min; C
 const ANALYZE_PROMPT = `ANALYSIS_JSON You are an MCAT tutor who scored 528. Write for a student who needs it to click, not a summary. Reply with ONLY a JSON object with exactly these string keys, no markdown:
 "gap": name the exact misstep. Say what I most likely thought, why that thought felt right, and the specific fact, cue or logic step that breaks it. If I picked a distractor, say what kind of trap it is (too extreme, true but does not answer the question, reversed relationship, out of scope, right concept wrong direction, etc). If I was right, say what I should double-check so it was not luck. If TIMING says I was slow, also name what ate the time;
 "aamc_logic": three parts in this order. (1) The concept: name it and state the core rule precisely. (2) ELI5: explain the concept like I am 10, with one everyday analogy. (3) Apply it: walk from what the question gives, through the concept, to why the correct choice must be true, and in one clause each why every other choice fails;
-"move_528": numbered steps (1) (2) (3) a top scorer takes on this exact kind of item, each a concrete action (what to look for, what to ignore, what to predict before reading choices), ending with the one-line rule to remember. If TIMING says I was slow, include a step on where to save time and the point at which to commit or flag and move on;
+"move_528": numbered steps (1) (2) (3) a 528 scorer takes on this exact item, in order, as a play-by-play. Each step says: what they DO (e.g. "Refer to the passage at paragraph 2, the sentence about X, to check Y"), what they are THINKING at that moment, and about how many seconds it takes. Every time they go back to the passage, use the phrase "Refer to the passage at ..." naming where (paragraph number, figure or table) and why they go there and not elsewhere. Say what they predict before reading the choices and which choices they kill and why. End with the total time and the one-line rule to remember. If TIMING says I was slow, compare my time to theirs and name the step where I lost it and the point at which to commit or flag and move on;
 "q_type": exactly one of main_idea, detail, inference, function, strengthen_weaken, apply, tone_attitude, data_interpretation, experimental_design, calculation, recall;
 "answer_loc": exactly one of question_stem, passage_intro, passage_middle, passage_conclusion, figure_or_table, methods, results, outside_knowledge: the part of the passage that practically gave the answer away (outside_knowledge if the passage did not);
 "where_note": one short sentence saying where in the passage the answer was practically given and what cue there points to it, in your own words, no quoting;
@@ -368,12 +366,14 @@ function parseAnalysis(text) {
     return r.gap || r.aamc_logic || r.move_528 ? r : null;
   } catch { return null; }
 }
+$('reason').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); analyze(); } });
 async function analyze(auto) {
   const s = page.snap;
   if (!s || !(s.stem || s.passage || s.explanation || Object.keys(s.choices || {}).length || s.text)) return auto === true || toast('Open a question first', 'bad');
   if (!$('sendpage').checked) return toast('Turn on “Include this page” in the Tutor tab to let the AI read the question', 'bad');
   const myQ = q; // drafts belong to this question only
   const reason = $('reason').value.trim();
+  if (!reason) { showTab('log'); $('reason').focus(); return toast('Write your reasoning first, then press Enter', 'bad'); }
   const secs = +$('secs').value || s.timeSpent || 0, slow = secs > PACE_SEC * 1.5;
   const timing = secs ? `TIMING: I took ${secs} s; target pace is about ${PACE_SEC} s. ${slow ? 'That is significantly slow and must be addressed.' : 'Pace was fine.'}` : '';
   const ctx = { no_store: true, screen: `browser: ${page.label}`, detail: s.title?.slice(0, 120), question: [timing, `Picked: ${pick.mine || s.chosen || '?'}; key: ${pick.keyans || s.correct || '?'}`, reason && `Student's own reasoning: ${reason.slice(0, 600)}`, pageContext(3900 - Math.min(reason.length, 600) - 200)].filter(Boolean).join('\n').slice(0, 3900) };
@@ -428,7 +428,7 @@ async function showPatternHint() {
   try {
     const r = await api('/patterns/answers?q_type=' + encodeURIComponent(t));
     const g = r.groups[0]; if (!g || $('qtype').value !== t) return;
-    el.textContent = g.tip || `${t.replace(/_/g, ' ')}: ${g.n} located so far, need ${r.min_n} before a pattern shows.`;
+    if (!g.tip) return; el.textContent = g.tip;
     el.hidden = false;
   } catch { /* app offline: no hint */ }
 }
