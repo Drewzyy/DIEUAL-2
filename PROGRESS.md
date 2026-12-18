@@ -312,3 +312,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - v0.15.36: extension drafts AI notes only after reasoning + Enter; removed hint text, centered tabs, merged Certain into Sure, styled selects; 528 field is a timed play-by-play using 'Refer to the passage at...'.
 - 0.15.37: extension reads answer-choice buttons (letter, text, is-selected, correct/icon-check) and the stem on mcatofficialprep.org; hidden cards skipped. Test fixture added.
 - 0.15.38: fix Windows CI (CRLF in extension-explain test) so releases build again.
+- 0.15.39: side panel no longer jumps back up while scrolling (text box auto-resize restores scroll).

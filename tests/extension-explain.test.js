@@ -28,3 +28,9 @@ test('AI notes wait for the student reasoning and Enter', () => {
   assert.match(src, /if \(!reason\) \{/);
   assert.match(src, /e\.key === 'Enter' && !e\.shiftKey\) \{ e\.preventDefault\(\); analyze\(\)/);
 });
+
+test('auto-resizing text boxes puts the scroll position back', () => {
+  const fn = /function fitLong\(\) \{[\s\S]*?\n\}\n/.exec(src)[0];
+  assert.match(fn, /scrollTop > 0\)\.map/);
+  assert.match(fn, /e\.scrollTop = y/);
+});

@@ -548,7 +548,12 @@ setInterval(() => { if (panelVisible()) { refreshToday(); refreshAnki(); api('/e
 
 chrome.storage.local.get('cfg').then(({ cfg: c }) => { if (c) { cfg = c; $('key').value = c.key; $('port').value = c.port; } connect(); });
 // the three AI note boxes grow to fit their text so nothing needs expanding
-function fitLong() { for (const t of document.querySelectorAll('textarea.long')) { t.style.height = 'auto'; t.style.height = Math.max(130, t.scrollHeight + 2) + 'px'; } }
+// Measuring collapses each box for a moment, which shortens the page and drags the scroll up; put the scroll back.
+function fitLong() {
+  const sc = [document.scrollingElement, ...document.querySelectorAll('.tabpane, main, section')].filter(e => e && e.scrollTop > 0).map(e => [e, e.scrollTop]);
+  for (const t of document.querySelectorAll('textarea.long')) { t.style.height = 'auto'; t.style.height = Math.max(130, t.scrollHeight + 2) + 'px'; }
+  for (const [e, y] of sc) if (e.scrollTop !== y) e.scrollTop = y;
+}
 for (const t of document.querySelectorAll('textarea.long')) t.addEventListener('input', fitLong);
 new MutationObserver(fitLong).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'] });
 setInterval(fitLong, 1000);
