@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 // parseVerdict lives in the side panel; pull just that function out and run it.
-const src = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8');
+const src = readFileSync(new URL('../extension/sidepanel.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const body = /function parseVerdict[\s\S]*?\n}\n/.exec(src)[0];
 const parseVerdict = new Function(body + 'return parseVerdict;')();
 
