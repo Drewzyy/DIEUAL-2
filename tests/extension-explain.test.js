@@ -9,7 +9,9 @@ const parseVerdict = new Function(body + 'return parseVerdict;')();
 
 test('explain gate: pass only when the AI passes and lists nothing missing', () => {
   assert.equal(parseVerdict('{"pass":true,"missing":[],"feedback":"Good"}').pass, true);
-  assert.equal(parseVerdict('{"pass":true,"missing":["why D is wrong"],"feedback":""}').pass, false);
+  assert.equal(parseVerdict('{"pass":true,"missing":["why D is wrong"],"feedback":""}').pass, true); // lenient: extras are optional
+  assert.deepEqual(parseVerdict('{"pass":false,"hints":["What does Figure 1 show?", 5, " "]}').hints, ['What does Figure 1 show?']);
+  assert.deepEqual(parseVerdict('{"pass":false}').hints, []);
   assert.equal(parseVerdict('sure! {"pass":"yes","missing":[]}').pass, false);
   assert.deepEqual(parseVerdict('{"pass":false,"missing":["why B fails", 3, ""]}').missing, ['why B fails']);
   assert.equal(parseVerdict('no json here'), null);

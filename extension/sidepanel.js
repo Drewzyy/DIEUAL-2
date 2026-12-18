@@ -490,13 +490,14 @@ async function analyze(auto) {
 }
 
 // Self-explanation gate: you explain, the AI grades against the page, you retry until nothing is missing.
-const EXPLAIN_PROMPT = `EXPLAIN_GRADE You are a strict MCAT tutor grading a student's self-explanation of the question on the page. They must cover: (1) why their chosen answer was wrong, or why it was right if they got it right, (2) why the correct answer is correct, tied to the passage or a principle, (3) why EACH other choice is wrong. Vague lines like "B is wrong because it's not right" do not count. Do not give the answer away: name what is missing or wrong as a question that makes them think. Reply with ONLY JSON: {"pass": true|false, "missing": ["short point", ...], "feedback": "one or two sentences"}`;
+const EXPLAIN_PROMPT = `EXPLAIN_GRADE You are a supportive MCAT tutor checking a student's self-explanation of the question on the page. Grade the core reasoning, not the wording. PASS if they show they get the key idea: why the correct answer is correct (tied to the passage or a principle) and what went wrong with their pick if they missed it. Short, informal, or imperfect wording is fine. Other choices only need a brief reason each; a missing or thin one is a nice-to-add, not a fail. FAIL only if the core idea is missing or wrong. When it fails, do not lecture or give the answer away: write 1 to 3 easier stepping-stone questions that walk them toward the idea one small step at a time, starting with something they can answer quickly (a definition, what the passage or figure shows, what a choice would predict). If this is attempt 3 or later, be generous: pass if they are close. Reply with ONLY JSON: {"pass": true|false, "missing": ["short point", ...], "hints": ["easier question", ...], "feedback": "one or two encouraging sentences"}`;
 function parseVerdict(text) {
   const m = /\{[\s\S]*\}/.exec(text || ''); if (!m) return null;
   try {
     const j = JSON.parse(m[0]);
     const missing = Array.isArray(j.missing) ? j.missing.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 200)).slice(0, 8) : [];
-    return { pass: j.pass === true && missing.length === 0, missing, feedback: typeof j.feedback === 'string' ? j.feedback.trim().slice(0, 600) : '' };
+    const hints = Array.isArray(j.hints) ? j.hints.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 240)).slice(0, 3) : [];
+    return { pass: j.pass === true, missing, hints, feedback: typeof j.feedback === 'string' ? j.feedback.trim().slice(0, 600) : '' };
   } catch { return null; }
 }
 async function checkExplanation() {
@@ -504,7 +505,7 @@ async function checkExplanation() {
   if (!s || !(s.stem || s.passage || Object.keys(s.choices || {}).length || s.text)) return toast('Open a question first', 'bad');
   if (ex.length < 40) return toast('Write more: cover your pick, the key, and every other choice', 'bad');
   const myQ = q, btn = $('checkexp'); btn.disabled = true; btn.textContent = 'Checking…';
-  const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [`Student picked: ${pick.mine || '?'}; key: ${pick.keyans || '?'}`, `Student's explanation: ${ex.slice(0, 1500)}`, pageContext(12000 - Math.min(ex.length, 1500) - 80)].join('\n').slice(0, 12000) };
+  const ctx = { no_store: true, screen: `browser: ${page.label}`, question: [`Attempt ${(q.explainTries || 0) + 1}`, `Student picked: ${pick.mine || '?'}; key: ${pick.keyans || '?'}`, `Student's explanation: ${ex.slice(0, 1500)}`, pageContext(12000 - Math.min(ex.length, 1500) - 80)].join('\n').slice(0, 12000) };
   try {
     const v = parseVerdict((await streamTutor(EXPLAIN_PROMPT, ctx)).text);
     if (!v) throw new Error('The AI did not return a verdict. Try again.');
@@ -512,9 +513,11 @@ async function checkExplanation() {
     q.explainTries = (q.explainTries || 0) + 1; q.explainOk = v.pass;
     const fb = $('expfb'); fb.hidden = false; fb.textContent = '';
     fb.append(v.pass ? 'Approved. ' : 'Not yet. ', v.feedback);
-    if (!v.pass && v.missing.length) { const ul = document.createElement('ul'); v.missing.forEach(m => { const li = document.createElement('li'); li.textContent = m; ul.append(li); }); fb.append(ul); }
-    $('skipexp').hidden = v.pass || q.explainTries < 3; // the escape hatch only shows after three honest tries
-    toast(v.pass ? 'Explanation approved. You can log it.' : 'Missing pieces. Revise and check again.', v.pass ? 'good' : 'bad');
+    const list = (title, items) => { if (!items.length) return; const h = document.createElement('div'); h.textContent = title; const ul = document.createElement('ul'); items.forEach(m => { const li = document.createElement('li'); li.textContent = m; ul.append(li); }); fb.append(h, ul); };
+    if (!v.pass) list('Answer these first, then add them to your explanation:', v.hints);
+    list(v.pass ? 'Worth adding (optional):' : 'Still missing:', v.missing);
+    $('skipexp').hidden = v.pass || q.explainTries < 2; // escape hatch after two honest tries
+    toast(v.pass ? 'Explanation approved. You can log it.' : 'Close. Work through the hints and try again.', v.pass ? 'good' : 'bad');
   } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = false; btn.textContent = 'Check my explanation'; }
 }
 

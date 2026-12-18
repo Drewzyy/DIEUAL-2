@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MCAT Ascend Companion",
-  "version": "0.15.42",
+  "version": "0.15.43",
   "description": "Reads the MCAT page you are on (only while the panel is open) to log questions, make Anki cards, and ask your MCAT Ascend tutor. Talks only to the MCAT Ascend app on this computer.",
   "permissions": [
     "sidePanel",
