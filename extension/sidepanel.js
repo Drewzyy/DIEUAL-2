@@ -121,11 +121,32 @@ async function scanOnce(force) {
   const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
   const m = SITES.find(([re]) => re.test(snap.host));
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; guessConcept(); }
+  if (newQuestion) stashQuestion(page.snap);
+  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; if (!restoreQuestion(snap)) guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
   // AI notes wait for the student's own reasoning: they are drafted only after Enter in "My reasoning"
+}
+// Leaving a question (switching tabs) and coming back should not wipe what you typed: keep a draft per question.
+const keepFields = () => [...AUTO_FIELDS, 'reason', 'explain', 'rule'];
+const drafts = new Map();
+function questionKey(s) { return s ? (s.qid ? `${s.host}#${s.qid}` : s.stem ? `${s.url}#${s.stem.slice(0, 300)}` : null) : null; }
+function stashQuestion(s) {
+  const k = questionKey(s); if (!k) return;
+  drafts.delete(k);
+  drafts.set(k, { q, userTouched, guesses: page.guesses, values: Object.fromEntries(keepFields().map(id => [id, $(id).value])),
+    auto: keepFields().filter(id => $(id).classList.contains('auto')), expfb: $('expfb').hidden ? null : $('expfb').innerHTML,
+    skipexp: !$('skipexp').hidden, logq: $('logq').textContent });
+  while (drafts.size > 40) drafts.delete(drafts.keys().next().value);
+}
+function restoreQuestion(s) {
+  const d = drafts.get(questionKey(s)); if (!d) return false;
+  q = d.q; userTouched = d.userTouched; page.guesses = d.guesses;
+  for (const id of keepFields()) { $(id).value = d.values[id] ?? ''; $(id).classList.toggle('auto', d.auto.includes(id)); }
+  if (d.expfb != null) { $('expfb').innerHTML = d.expfb; $('expfb').hidden = false; }
+  $('skipexp').hidden = !d.skipexp; $('logq').textContent = d.logq;
+  return true;
 }
 async function guessConcept() {
   const s = page.snap; if (!s) return;

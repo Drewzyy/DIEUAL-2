@@ -34,3 +34,25 @@ test('auto-resizing text boxes puts the scroll position back', () => {
   assert.match(fn, /scrollTop > 0\)\.map/);
   assert.match(fn, /e\.scrollTop = y/);
 });
+
+test('switching away and back to the same question restores what you typed', () => {
+  const block = /const keepFields[\s\S]*?(?=async function guessConcept)/.exec(src)[0];
+  const els = {};
+  const el = () => ({ value: '', hidden: true, innerHTML: '', textContent: '', _c: new Set(),
+    classList: { contains(c) { return this.o._c.has(c); }, toggle(c, on) { on ? this.o._c.add(c) : this.o._c.delete(c); } } });
+  const $ = id => { if (!els[id]) { els[id] = el(); els[id].classList.o = els[id]; } return els[id]; };
+  const AUTO_FIELDS = ['gap', 'aamc'];
+  const run = new Function('$', 'AUTO_FIELDS', 'state', `let q = state.q, userTouched = {}, page = { guesses: [] };
+    ${block}; return { stashQuestion, restoreQuestion, get q() { return q; } };`);
+  const api = run($, AUTO_FIELDS, { q: { start: 1 } });
+  const a = { url: 'u1', stem: 'stem A' }, b = { url: 'u2', stem: 'stem B' };
+  $('reason').value = 'my reasoning'; $('aamc').value = 'logic'; $('expfb').hidden = false; $('expfb').innerHTML = 'Approved';
+  api.stashQuestion(a);
+  for (const id of ['reason', 'aamc']) $(id).value = '';
+  assert.equal(api.restoreQuestion(b), false);
+  assert.equal(api.restoreQuestion(a), true);
+  assert.equal($('reason').value, 'my reasoning');
+  assert.equal($('aamc').value, 'logic');
+  assert.equal($('expfb').innerHTML, 'Approved');
+  assert.equal(api.q.start, 1);
+});

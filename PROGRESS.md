@@ -313,3 +313,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.37: extension reads answer-choice buttons (letter, text, is-selected, correct/icon-check) and the stem on mcatofficialprep.org; hidden cards skipped. Test fixture added.
 - 0.15.38: fix Windows CI (CRLF in extension-explain test) so releases build again.
 - 0.15.39: side panel no longer jumps back up while scrolling (text box auto-resize restores scroll).
+- 0.15.40: side panel keeps a draft per question; leaving the tab and coming back restores what you typed.
