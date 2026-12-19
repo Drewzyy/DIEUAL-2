@@ -174,3 +174,37 @@ export function importScores(db, scores) {
   }
   return { imported, skipped };
 }
+
+// ---- Inline checklist editing (Today's session). Removal = status 'dropped' so history stays, like the re-optimizer.
+const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+const bad = m => Object.assign(new Error(m), { status: 400 });
+export function addPlanItem(db, { date, label = '', cat = null, after = null }) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw bad('date required');
+  label = String(label).slice(0, 500);
+  return tx(db, () => {
+    db.prepare('INSERT OR IGNORE INTO plan_day(date) VALUES (?)').run(date);
+    let idx;
+    const a = after != null ? db.prepare('SELECT idx FROM plan_item WHERE id=? AND date=?').get(after, date) : null;
+    if (a) { idx = a.idx + 1; db.prepare(`UPDATE plan_item SET idx=idx+1, updated_at=${NOW_SQL} WHERE date=? AND idx>=?`).run(date, idx); }
+    else idx = (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(date)?.m ?? -1) + 1;
+    const uid = itemUid(date, idx, label + '|user|' + crypto.randomBytes(6).toString('hex'));
+    const r = db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW_SQL})`).run(uid, date, idx, label, cat);
+    return db.prepare('SELECT * FROM plan_item WHERE id=?').get(r.lastInsertRowid);
+  });
+}
+export function editPlanItem(db, id, { label, cat }) {
+  const it = db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+  if (!it) return null;
+  db.prepare(`UPDATE plan_item SET label=?, cat=?, updated_at=${NOW_SQL} WHERE id=?`)
+    .run(label != null ? String(label).slice(0, 500) : it.label, cat !== undefined ? cat : it.cat, id);
+  return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+}
+export function removePlanItem(db, id) {
+  const r = db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='removed by you', updated_at=${NOW_SQL} WHERE id=?`).run(id);
+  return r.changes ? { ok: true } : null;
+}
+export function reorderPlanItems(db, date, ids) {
+  if (!Array.isArray(ids)) throw bad('ids array required');
+  tx(db, () => ids.forEach((id, i) => db.prepare(`UPDATE plan_item SET idx=?, updated_at=${NOW_SQL} WHERE id=? AND date=?`).run(i, +id, date)));
+  return { ok: true };
+}

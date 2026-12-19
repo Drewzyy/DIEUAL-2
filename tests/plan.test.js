@@ -7,7 +7,7 @@ import { openDb } from '../server/db.js';
 import { seedCurriculum } from '../server/engine/curriculum.js';
 import * as S from '../server/engine/services.js';
 import { extractLiteral, parseLiteral, inferDates, parseCommandCenter } from '../server/engine/planImport.js';
-import { importCommandCenter, importProgress, planToday, setItemDone, todayIndex } from '../server/engine/plan.js';
+import { importCommandCenter, importProgress, planToday, setItemDone, todayIndex, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems } from '../server/engine/plan.js';
 import { writeSyncFile, importSyncFiles } from '../server/engine/sync.js';
 
 // Synthetic fixture with the same shape as the user's Command Center file (no personal data, no art).
@@ -117,4 +117,21 @@ test('full-length scores from the original page become exams, idempotently, with
   importProgress(db, JSON.stringify(store));
   assert.equal(db.prepare('SELECT count(*) n FROM exam').get().n, 2);
   assert.equal(db.prepare("SELECT total FROM exam WHERE taken_on='2026-12-30'").get().total, 500);
+});
+
+test('checklist editing: add (append and after), edit, remove, reorder', () => {
+  const db = fresh(), vault = tmp('pv-'), d = '2026-12-19', now = new Date('2026-12-19T12:00:00');
+  const a = addPlanItem(db, { date: d, label: 'A' });
+  const c = addPlanItem(db, { date: d, label: 'C' });
+  const b = addPlanItem(db, { date: d, label: 'B', after: a.id });
+  let t = planToday(db, vault, now).today.map(i => i.label);
+  assert.deepEqual(t, ['A', 'B', 'C']);
+  editPlanItem(db, b.id, { label: 'B2' });
+  assert.equal(editPlanItem(db, 99999, { label: 'x' }), null);
+  reorderPlanItems(db, d, [c.id, a.id, b.id]);
+  assert.deepEqual(planToday(db, vault, now).today.map(i => i.label), ['C', 'A', 'B2']);
+  assert.deepEqual(removePlanItem(db, a.id), { ok: true });
+  assert.deepEqual(planToday(db, vault, now).today.map(i => i.label), ['C', 'B2']);
+  assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(a.id).status, 'dropped');
+  assert.throws(() => addPlanItem(db, { date: 'nope' }));
 });

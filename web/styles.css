@@ -273,3 +273,18 @@ main > div > .card, main > div > .grid, main > div > .tab-tasks { margin-bottom:
   .cal-cell .tag, .cal-chip, .cal-more { display: none; }
   .cal-cell.big .cal-num::after { content: ' •'; color: var(--accent); }
 }
+
+/* Notion-style checklist */
+.nchk-list { display: flex; flex-direction: column; }
+.nchk { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 4px; }
+.nchk:hover { background: rgba(127,127,127,.08); }
+.nchk.dragging { opacity: .4; }
+.nchk-grip { cursor: grab; opacity: 0; user-select: none; font-size: 12px; letter-spacing: -3px; color: var(--muted, #888); }
+.nchk:hover .nchk-grip { opacity: .7; }
+.nchk-txt { flex: 1; outline: none; min-height: 1.4em; padding: 2px 0; }
+.nchk-txt:empty::before { content: attr(data-placeholder); color: var(--muted, #888); }
+.nchk.done .nchk-txt { text-decoration: line-through; opacity: .55; }
+.nchk-del { opacity: 0; background: none; border: 0; cursor: pointer; font-size: 16px; color: var(--muted, #888); padding: 0 4px; }
+.nchk:hover .nchk-del, .nchk-del:focus { opacity: 1; }
+.nchk-add { color: var(--muted, #888); cursor: pointer; padding: 6px 4px; }
+.nchk-add:hover { background: rgba(127,127,127,.08); border-radius: 4px; }

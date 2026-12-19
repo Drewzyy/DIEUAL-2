@@ -29,7 +29,7 @@ import { getMeta, setMeta } from './db.js';
 import { seedVault, guessConcepts } from './engine/vault.js';
 import { reoptimizePlan, getPlanSettings, setPlanSettings } from './engine/planReopt.js';
 import { buildSession } from './engine/session.js';
-import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, COACH_DIR } from './engine/plan.js';
+import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems, COACH_DIR } from './engine/plan.js';
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
 import { importAuto, MAX_IMPORT_BYTES } from './engine/importAuto.js';
@@ -259,7 +259,14 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('GET', '/api/plan/settings', () => getPlanSettings(db));
   on('PUT', '/api/plan/settings', ({ body }) => setPlanSettings(db, body));
   on('POST', '/api/plan/reoptimize', ({ body }) => reoptimizePlan(db, { dryRun: !!body.dry_run, includeDropped: !!body.include_dropped, hours: body.hours, phases: body.phases }));
-  on('PUT', '/api/plan/item/:id', ({ params, body }) => setItemDone(db, +params.id, !!body.done) || err(404, 'item not found'));
+  on('PUT', '/api/plan/item/:id', ({ params, body }) => {
+    if ('label' in body || 'cat' in body) { if (!editPlanItem(db, +params.id, body)) return err(404, 'item not found'); }
+    if ('done' in body) return setItemDone(db, +params.id, !!body.done) || err(404, 'item not found');
+    return db.prepare('SELECT * FROM plan_item WHERE id=?').get(+params.id) || err(404, 'item not found');
+  });
+  on('POST', '/api/plan/item', ({ body }) => addPlanItem(db, body));
+  on('DELETE', '/api/plan/item/:id', ({ params }) => removePlanItem(db, +params.id) || err(404, 'item not found'));
+  on('PUT', '/api/plan/reorder', ({ body }) => reorderPlanItems(db, body.date, body.ids));
   // Google Calendar through the Claude login (Settings → Google Calendar). Off by default; nothing is written until the user enables it.
   const gcalState = () => ({ settings: G.getSettings(db), status: G.getStatus(db), calendar_name: CALENDAR_NAME, calendar_id: getMeta(db, 'gcal_calendar_id') || null,
     mapped_events: db.prepare('SELECT count(*) n FROM gcal_event WHERE deleted=0').get().n,

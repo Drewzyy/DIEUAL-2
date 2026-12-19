@@ -469,7 +469,7 @@ VIEWS.strategies = async () => {
 
 // ---------- Missions ----------
 // The daily checklist lives inside Today's session. #missions links still land there.
-async function checklistBlock() {
+async function checklistBlock(withList = true) {
   const m = await api('/mission');
   const done = m.tasks.filter(t => t.done).length;
   const list = h('div', {}, m.tasks.length ? m.tasks.map(t => h('div', { class: 'task' + (t.done ? ' done' : '') },
@@ -479,7 +479,47 @@ async function checklistBlock() {
         t.concept_id ? h('button', { class: 'ghost', onclick: () => openTutor(`Teach me ${t.title.split(': ')[1] || t.title}.`, { screen: 'mission', detail: t.title, concept_id: t.concept_id }) }, 'Teach me') : null)),
     h('div', { class: 'muted', style: { whiteSpace: 'nowrap' } }, `${t.minutes} min`))) : h('div', { class: 'empty' }, m.summary));
   const plan = await api('/plan/today');
-  return [h('div', { class: 'grid', style: { marginTop: '16px' } }, h('div', { style: { gridColumn: 'span 12' } }, coachCard(plan)))];
+  return [h('div', { class: 'grid', style: { marginTop: '16px' } }, h('div', { style: { gridColumn: 'span 12' } }, coachCard(plan))), withList ? notionChecklist(plan) : null].filter(Boolean);
+}
+// Notion-style checklist: type to edit, Enter adds below, Backspace on empty deletes, drag to reorder.
+function notionChecklist(plan) {
+  const date = plan?.day?.date || new Date().toLocaleDateString('en-CA');
+  const items = (plan?.today || []).slice();
+  const list = h('div', { class: 'nchk-list' });
+  const save = (path, method, body) => api(path, { method, body }).catch(fail);
+  const ids = () => [...list.querySelectorAll('.nchk')].map(r => +r.dataset.id).filter(Boolean);
+  const focusEnd = el => { el.focus(); const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+  let dragging = null;
+  // New rows appear and take focus at once; the server id arrives a moment later, so every save waits on it.
+  const pending = (body, place) => { const it = { label: '' }; const ready = Promise.resolve(body).then(b => save('/plan/item', 'POST', b)).then(n => { if (n) { it.id = n.id; it.cat = n.cat; r.dataset.id = n.id; } return it.id; }); const r = row(it, ready); place(r); r.querySelector('.nchk-txt').focus(); };
+  const row = (it, ready = Promise.resolve(it.id)) => {
+    const txt = h('div', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-placeholder': 'To-do' }, it.label || '');
+    let saved = it.label || '';
+    const commit = () => { const v = txt.textContent.trim(); if (v !== saved) { saved = v; ready.then(id => id && save(`/plan/item/${id}`, 'PUT', { label: v })); } };
+    const del = async () => { const prev = r.previousElementSibling?.querySelector('.nchk-txt'); r.remove(); const id = await ready; if (id) await save(`/plan/item/${id}`, 'DELETE'); if (prev) focusEnd(prev); };
+    txt.addEventListener('blur', commit);
+    txt.addEventListener('keydown', async e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(); pending(ready.then(id => ({ date, label: '', after: id })), nr => r.after(nr)); }
+      else if (e.key === 'Backspace' && !txt.textContent) { e.preventDefault(); del(); }
+      else if (e.key === 'ArrowUp' && r.previousElementSibling) { e.preventDefault(); focusEnd(r.previousElementSibling.querySelector('.nchk-txt')); }
+      else if (e.key === 'ArrowDown' && r.nextElementSibling) { e.preventDefault(); focusEnd(r.nextElementSibling.querySelector('.nchk-txt')); }
+    });
+    const r = h('div', { class: 'nchk' + (it.done_at ? ' done' : ''), 'data-id': it.id,
+      ondragover: e => { if (!dragging || dragging === r) return; e.preventDefault(); const b = r.getBoundingClientRect(); r.parentNode.insertBefore(dragging, e.clientY < b.top + b.height / 2 ? r : r.nextSibling); } },
+      h('span', { class: 'nchk-grip', draggable: 'true', title: 'Drag to reorder', 'aria-label': 'Drag to reorder',
+        ondragstart: e => { dragging = r; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(it.id)); },
+        ondragend: () => { r.classList.remove('dragging'); dragging = null; save('/plan/reorder', 'PUT', { date, ids: ids() }); } }, '⋮⋮'),
+      h('input', { type: 'checkbox', checked: !!it.done_at, 'aria-label': 'Done', onchange: e => { r.classList.toggle('done', e.target.checked); ready.then(id => id && save(`/plan/item/${id}`, 'PUT', { done: e.target.checked })); } }),
+      txt,
+      it.cat ? h('span', { class: 'tag cat-' + it.cat }, CAT_LABEL[it.cat] || it.cat) : null,
+      h('button', { class: 'nchk-del', title: 'Delete', 'aria-label': 'Delete item', onclick: del }, '×'));
+    return r;
+  };
+  items.forEach(it => list.append(row(it)));
+  const add = h('div', { class: 'nchk-add', role: 'button', tabindex: 0, onclick: () => pending({ date, label: '' }, nr => list.append(nr)) }, '+ Add item');
+  const roll = (plan?.rollovers || []).map(it => planItemRow(it, it.date));
+  return h('div', { class: 'card', style: { marginTop: '16px' } }, h('h2', {}, "Today's checklist"), list, add,
+    roll.length ? [h('h3', { style: { marginTop: '14px' } }, 'Rolled over'), roll] : null);
 }
 VIEWS.missions = () => VIEWS.session();
 
@@ -1851,8 +1891,8 @@ const setFocus = on => document.body.classList.toggle('focus-mode', on);
 VIEWS.session = async () => {
   const s = await api('/session/today');
   clearInterval(SESS.timer); SESS.timer = null; setFocus(false);
-  const checklist = await checklistBlock();
-  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Import a plan in Plan Re-optimizer.', ...checklist);
+  const checklist = await checklistBlock(!s.steps.length);
+  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', ...checklist);
   s.steps = sessOrder(s.date, s.steps);
   if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
   if (SESS.key) { const k = s.steps.findIndex(x => x.key === SESS.key); if (k >= 0) SESS.i = k; }
@@ -1903,11 +1943,17 @@ VIEWS.session = async () => {
         ondragover: e => e.preventDefault(),
         ondrop: e => { e.preventDefault(); if (drag == null || drag === k) return; const cur = s.steps[SESS.i]; const [m] = s.steps.splice(drag, 1); s.steps.splice(k, 0, m); SESS.i = s.steps.indexOf(cur); saveOrder(s.date, s.steps); render(); } },
         h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
-        h('div', {}, h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title), x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
+        h('div', {}, x.source === 'plan' && x.ref_id && !x.done ? h('span', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'sess-edit',
+          onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); addBelow(x); } else if (e.key === 'Escape') { e.target.textContent = x.title; e.target.blur(); } },
+          onblur: async e => { const t = e.target.textContent.trim(); if (!t) { e.target.textContent = x.title; return; } if (t === x.title) return; try { await api('/plan/item/' + x.ref_id, { method: 'PUT', body: { label: t } }); x.title = t; } catch (er) { fail(er); } } }, x.title)
+          : h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title), x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
         h('span', { class: 'muted' }, `${x.minutes}m`),
+        x.source === 'plan' && x.ref_id ? h('button', { class: 'nchk-del', title: 'Remove', 'aria-label': `Remove ${x.title}`, onclick: async () => { try { await api('/plan/item/' + x.ref_id, { method: 'DELETE' }); go(current); } catch (er) { fail(er); } } }, '×') : null,
         h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '☰'));
       return row;
-    }));
+    }), h('input', { class: 'nchk-add', 'data-testid': 'sess-add', placeholder: '+ Add item (Enter to save)',
+      onkeydown: async e => { if (e.key !== 'Enter' || !e.target.value.trim()) return; const label = e.target.value.trim(); e.target.disabled = true; try { await api('/plan/item', { method: 'POST', body: { date: s.date, label } }); SESS.addFocus = true; go(current); } catch (er) { e.target.disabled = false; fail(er); } } }));
+    const addBelow = () => document.querySelector('[data-testid=sess-add]')?.focus();
     wrap.replaceChildren(
       h('div', { class: 'card focus-card focus-keep', 'data-testid': 'session-step' },
         ring,
@@ -1926,5 +1972,6 @@ VIEWS.session = async () => {
         h('button', { class: 'ghost', onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list));
   };
   render();
+  if (SESS.addFocus) { SESS.addFocus = false; setTimeout(() => document.querySelector('[data-testid=sess-add]')?.focus(), 50); }
   return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Set the time, press Start, stay on the task.`, wrap, ...checklist);
 };
