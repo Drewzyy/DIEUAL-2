@@ -447,8 +447,34 @@ VIEWS.plan = async () => {
       ...(st.notes || []).map(n => h('p', { class: 'muted' }, n.text)),
       st.last_reoptimize ? h('p', { class: 'muted' }, `Last applied: ${st.last_reoptimize.at || st.last_reoptimize.date || 'recorded'}`) : null,
       h('div', { class: 'row', style: { gap: '8px', marginTop: '8px' } }, h('button', { onclick: run(true) }, 'Preview'), h('button', { class: 'primary', onclick: run(false) }, 'Apply'))),
+    planAiCard(),
     h('div', { class: 'card' }, out));
 };
+function planAiCard() {
+  const ta = h('textarea', { rows: 3, 'data-testid': 'plan-ai-prompt', placeholder: 'e.g. "Move all my CARS passages to mornings next week and drop the Saturday review", "Add a P/S Anki block every day until Jan 1"', style: { width: '100%' } });
+  const res = h('div', {});
+  let pending = null;
+  const preview = async e => {
+    e.target.disabled = true; res.replaceChildren(h('p', { class: 'muted' }, 'Asking Claude…'));
+    try {
+      const r = await api('/plan/ai', { method: 'POST', body: { prompt: ta.value } });
+      pending = r.ops;
+      const apply = h('button', { class: 'primary', 'data-testid': 'plan-ai-apply', disabled: !r.ops.length, onclick: async ev => {
+        ev.target.disabled = true;
+        try { const a = await api('/plan/ai/apply', { method: 'POST', body: { ops: pending } }); toast(`Applied ${a.applied} change${a.applied === 1 ? '' : 's'}`); go('plan'); } catch (er) { fail(er); ev.target.disabled = false; }
+      } }, `Apply ${r.ops.length} change${r.ops.length === 1 ? '' : 's'}`);
+      res.replaceChildren(
+        r.summary ? h('p', {}, r.summary) : null,
+        r.ops.length ? h('ul', { 'data-testid': 'plan-ai-ops' }, r.ops.map(o => h('li', {}, o.text))) : h('p', { class: 'muted' }, 'No changes proposed.'),
+        r.rejected.length ? h('p', { class: 'muted' }, `${r.rejected.length} suggested change${r.rejected.length === 1 ? ' was' : 's were'} skipped as unsafe (unknown item, past date, or already done).`) : null,
+        apply);
+    } catch (er) { res.replaceChildren(h('p', { class: 'muted' }, er.message || 'Claude is not available. Sign in under Settings → AI.')); }
+    e.target.disabled = false;
+  };
+  return h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h2', {}, 'Tell Claude how to change your schedule'),
+    h('p', { class: 'muted' }, 'Uses your Claude sign-in. You see every change before anything is saved. Removed items are dropped, not deleted.'),
+    ta, h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { 'data-testid': 'plan-ai-preview', onclick: preview }, 'Preview changes')), res);
+}
 VIEWS.strategies = async () => {
   const st = await api('/strategies');
   const noteBox = k => {

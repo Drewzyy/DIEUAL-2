@@ -30,6 +30,7 @@ import { seedVault, guessConcepts } from './engine/vault.js';
 import { reoptimizePlan, getPlanSettings, setPlanSettings } from './engine/planReopt.js';
 import { buildSession } from './engine/session.js';
 import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems, COACH_DIR } from './engine/plan.js';
+import { proposePlanChanges, applyPlanChanges } from './engine/planPrompt.js';
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
 import { importAuto, MAX_IMPORT_BYTES } from './engine/importAuto.js';
@@ -266,6 +267,11 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   });
   on('POST', '/api/plan/item', ({ body }) => addPlanItem(db, body));
   on('DELETE', '/api/plan/item/:id', ({ params }) => removePlanItem(db, +params.id) || err(404, 'item not found'));
+  on('POST', '/api/plan/ai', async ({ body }) => {
+    try { return await proposePlanChanges(db, { prompt: body.prompt, today: today(), run: async ({ system, prompt }) => ({ text: (await ai.run({ model: MODELS.deep, system, prompt })).text }) }); }
+    catch (e) { err(e.status || 503, e.message); }
+  });
+  on('POST', '/api/plan/ai/apply', ({ body }) => applyPlanChanges(db, { ops: body.ops, today: today() }));
   on('PUT', '/api/plan/reorder', ({ body }) => reorderPlanItems(db, body.date, body.ids));
   // Google Calendar through the Claude login (Settings → Google Calendar). Off by default; nothing is written until the user enables it.
   const gcalState = () => ({ settings: G.getSettings(db), status: G.getStatus(db), calendar_name: CALENDAR_NAME, calendar_id: getMeta(db, 'gcal_calendar_id') || null,

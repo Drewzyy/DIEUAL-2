@@ -318,3 +318,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.42: tutor receives figure images (fetched or screenshotted, never stored); choices merged from the frame with the most; fixed draft stash bug skipping concept guess on new questions.
 - 0.15.43: explain-it-back grades core reasoning only (other choices optional), returns 1-3 easier stepping-stone questions on a miss, gets generous from attempt 3, and shows Log anyway after 2 tries.
 - 0.15.44: Today's list is editable in place like Notion: click a plan item to rename, × to remove, '+ Add item' row at the bottom, drag to reorder. Server: add/edit/remove/reorder plan item routes (soft drop).
+- 0.15.45: Plan Re-optimizer has a prompt box. Claude (keyless CLI login) proposes add/edit/move/remove ops, you preview, then apply. Ops re-validated on apply; done items and past dates are refused.

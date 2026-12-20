@@ -135,3 +135,25 @@ test('checklist editing: add (append and after), edit, remove, reorder', () => {
   assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(a.id).status, 'dropped');
   assert.throws(() => addPlanItem(db, { date: 'nope' }));
 });
+
+test('plan AI prompt: propose validates ops, apply re-validates and changes the schedule', async () => {
+  const { proposePlanChanges, applyPlanChanges, parseOps } = await import('../server/engine/planPrompt.js');
+  const db = fresh();
+  const a = addPlanItem(db, { date: '2026-12-21', label: 'CARS passage' });
+  const b = addPlanItem(db, { date: '2026-12-21', label: 'Old review' });
+  const c = addPlanItem(db, { date: '2026-12-22', label: 'Done thing' }); setItemDone(db, c.id, true);
+  let seen = '';
+  const run = async ({ prompt }) => { seen = prompt; return { text: 'Sure:\n' + JSON.stringify({ summary: 'ok', ops: [
+    { op: 'move', id: a.id, date: '2026-12-23' }, { op: 'remove', id: b.id }, { op: 'edit', id: c.id, label: 'x' },
+    { op: 'add', date: '2026-12-24', label: 'P/S Anki' }, { op: 'add', date: '2026-12-01', label: 'past' }, { op: 'remove', id: 99999 }] }) }; };
+  const r = await proposePlanChanges(db, { prompt: 'shuffle', today: '2026-12-20', run });
+  assert.match(seen, /CARS passage/);
+  assert.equal(r.ops.length, 3); assert.equal(r.rejected.length, 3);
+  assert.equal(db.prepare('SELECT date FROM plan_item WHERE id=?').get(a.id).date, '2026-12-21', 'preview changes nothing');
+  const ap = applyPlanChanges(db, { ops: r.ops, today: '2026-12-20' });
+  assert.equal(ap.applied, 3);
+  assert.equal(db.prepare('SELECT date FROM plan_item WHERE id=?').get(a.id).date, '2026-12-23');
+  assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(b.id).status, 'dropped');
+  assert.equal(db.prepare("SELECT count(*) n FROM plan_item WHERE label='P/S Anki' AND date='2026-12-24'").get().n, 1);
+  assert.throws(() => parseOps('no json here'));
+});
