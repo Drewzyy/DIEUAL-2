@@ -322,3 +322,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.46: Tutor gets edit_plan, one Apply card for any mix of add/rename/move/remove plan items.
 - 0.15.47 (2026-12-22): app tutor rewritten for plain language (surface 'app', follow-up styles, teach-me explains first), plan edits use deep model with full calendar + item ids, rescheduled items now visible to plan edits. Today is the default page with persistent timer + sidebar mini-timer, hold-to-drag / click menu / swipe-to-delete with Undo. Nav reorganized. Eye toggle hides scores. Edit_plan card lists each op and shows applied/skipped.
 - 0.15.48: extension tutor can take screenshots (Screenshot this tab button, paste or drop an image). Images go to the tutor and analyze calls, memory only.
+- 0.15.49: Today's focus card and timer follow the top unfinished item after reorder or finishing.

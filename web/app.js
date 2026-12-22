@@ -2149,7 +2149,7 @@ VIEWS.session = async () => {
     } });
     paint();
     SESS.paint = () => { if (clock.isConnected) paint(); };
-    const next = () => { const k = s.steps.findIndex((x, j) => j > SESS.i && !x.done); SESS.i = k >= 0 ? k : Math.max(0, s.steps.findIndex(x => !x.done)); render(); };
+    const next = () => { SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); render(); }; // always the top unfinished item
     const links = (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]);
     const doneCount = s.steps.filter(x => x.done).length;
     const list = h('div', { class: 'sess-list', 'data-testid': 'session-list' }, s.steps.map((x, k) => {
@@ -2174,8 +2174,10 @@ VIEWS.session = async () => {
         h('span', { class: 'muted' }, `${x.minutes}m`),
         handle);
       rowGestures(row, handle, { onDelete: del, onEdit: edit, onDrop: keys => {
-        const viewed = s.steps[SESS.i];
-        s.steps.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key)); SESS.i = s.steps.indexOf(viewed); persistOrder(); render();
+        s.steps.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
+        SESS.i = Math.max(0, s.steps.findIndex(y => !y.done)); // the focus card and timer follow the top unfinished item
+        if (SESS.tkey && SESS.tkey !== s.steps[SESS.i].key && !SESS.endsAt) clearTimer(); // a paused timer for another item resets
+        persistOrder(); render();
         savePlanOrder(s.date, keys).catch(fail);
       } });
       return row;
