@@ -112,3 +112,8 @@ test('reader: answer-choice buttons (letter/text divs, is-selected, correct + ic
   assert.equal(s.detection.choices, 'buttons');
   assert.match(s.stem, /FIXTURE-STEM-SIGMA/);
 }));
+
+test('reader: answered right with only the green choice marked and a "Correct" banner', { skip }, () => withPage(async page => {
+  const s = await run(page, 'right-answer.html', 'readPage');
+  assert.equal(s.correct, 'B'); assert.equal(s.chosen, 'B'); assert.equal(s.verdict, 'right');
+}));

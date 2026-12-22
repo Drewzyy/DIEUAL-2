@@ -250,6 +250,21 @@ export function readPage() {
   const yaRe = new RegExp('(?:[Yy]our\\s+(?:[Aa]nswer|[Cc]hoice|[Ss]election|[Rr]esponse)(?:\\s+was)?|[Yy]ou\\s+(?:[Ss]elected|[Cc]hose|[Pp]icked|[Aa]nswered)(?:\\s+(?:choice|option))?)[:\\s]+' + LET);
   const ca = caRe.exec(text); if (ca && !correct) { correct = ca[1]; detection.correct = 'text'; }
   const ya = yaRe.exec(text); if (ya && !chosen) { chosen = ya[1]; detection.chosen = 'text'; }
+  // page-level verdict ("Correct", "You answered correctly", "Incorrect"): when you get it right most qbanks only mark the one green choice
+  let verdict = null;
+  const vEls = [...document.querySelectorAll('[class*="status" i], [class*="result" i], [class*="verdict" i], [class*="feedback" i], [role="status"], [aria-live], h1, h2, h3, h4, strong, b, span, div')].filter(e => e.children.length <= 2);
+  for (const e of vEls) {
+    const t = (e.textContent || '').trim();
+    if (t.length > 40) continue;
+    if (/^(incorrect|wrong|not correct|you answered incorrectly|your answer (is|was) (incorrect|wrong))[.!]?$/i.test(t)) { verdict = 'wrong'; break; }
+    if (/^(correct|correct!|you answered correctly|your answer (is|was) correct|well done)[.!]?$/i.test(t)) verdict ||= 'right';
+  }
+  if (!verdict) { if (/\byou answered (this )?(question )?incorrectly\b|\byour answer (is|was) (incorrect|wrong)\b/i.test(text)) verdict = 'wrong'; else if (/\byou answered (this )?(question )?correctly\b|\byour answer (is|was) correct\b/i.test(text)) verdict = 'right'; }
+  if (verdict) detection.verdict = 'text';
+  // a single correct marker and no wrong marker anywhere: you picked the right one
+  if (!verdict && correct && !chosen && wrongs.length === 0 && rights.length === 1) { verdict = 'right'; detection.verdict = 'no-wrong-mark'; }
+  if (verdict === 'right' && correct && !chosen) { chosen = correct; detection.chosen = 'verdict'; }
+  if (chosen && correct) verdict = chosen === correct ? 'right' : 'wrong';
 
   // ---------- question id / position ----------
   let qid = (/question\s*id[:#\s]*([A-Za-z0-9-]{3,})/i.exec(text) || /\bQID[:#\s]*(\d{3,})/i.exec(text))?.[1] || null;
@@ -502,7 +517,7 @@ export function readPage() {
   const kind = sequential ? (passage ? 'passage-question' : 'question') : text.length > 1500 ? 'article' : 'page';
   return {
     url: location.href, host, title: document.title, frame: window !== window.top,
-    kind, stem, passage, choices: Object.fromEntries(letters.map(l => [l, choices[l].text])), chosen, correct, qid,
+    kind, stem, passage, choices: Object.fromEntries(letters.map(l => [l, choices[l].text])), chosen, correct, verdict, qid,
     marks: Object.fromEntries(Object.entries(choiceMarks).map(([l, m]) => [l, { correct: !!m.correct, wrong: !!m.wrong, chosen: !!m.chosen }])),
     subject: subject || labeled.subject || null, system: systemName, topic, breadcrumb, detection,
     figures, images, highlights: highlights.slice(0, 30), struck,

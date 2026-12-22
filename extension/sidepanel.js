@@ -106,7 +106,7 @@ function mergeFrames(results) {
   if (Object.keys(richest).length > Object.keys(merged.choices || {}).length) {
     const from = snaps.find(x => x.choices === richest);
     merged.choices = richest;
-    for (const k of ['stem', 'chosen', 'correct', 'marks']) if (merged[k] == null || merged[k] === '' || k === 'marks') merged[k] = from[k] ?? merged[k];
+    for (const k of ['stem', 'chosen', 'correct', 'verdict', 'marks']) if (merged[k] == null || merged[k] === '' || k === 'marks') merged[k] = from[k] ?? merged[k];
   }
   const union = (k, cap, total) => { const out = []; let n = 0; for (const x of snaps.flatMap(s => s[k] || [])) { if (out.includes(x) || out.length >= cap || (total && n + x.length > total)) continue; out.push(x); n += x.length + 1; } return out; };
   merged.figures = union('figures', 40, 3000);
@@ -137,7 +137,7 @@ async function scanOnce(force) {
     snap = mergeFrames(await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: readPage }));
   } catch { probeSig = null; renderPage(null, 'This page can’t be read by extensions'); return; }
   if (!snap) return;
-  const sig = [snap.url, snap.kind, snap.length, snap.chosen, snap.correct, snap.qid, snap.selection.length].join('|');
+  const sig = [snap.url, snap.kind, snap.length, snap.chosen, snap.correct, snap.verdict, snap.qid, snap.selection.length].join('|');
   if (!force && sig === page.sig) return;
   // A question's identity: its id, else its stem, else its choice texts. Qbanks often keep one URL for a whole block,
   // so a change in any of these (or the URL) is a new question. Without any fingerprint, fall back to the URL alone.
@@ -253,7 +253,7 @@ function autofill(s) {
   if (!s) return;
   if (s.chosen && !userTouched.mine) setLetter('mine', s.chosen);
   if (s.correct && !userTouched.keyans) setLetter('keyans', s.correct);
-  if (s.chosen && s.correct && !userTouched.result) setSeg('result', s.chosen === s.correct ? '1' : '0');
+  if (!userTouched.result) { if (s.chosen && s.correct) setSeg('result', s.chosen === s.correct ? '1' : '0'); else if (s.verdict) setSeg('result', s.verdict === 'right' ? '1' : '0'); }
   if (s.flagged && !userTouched.conf) setSeg('conf', '2'); // you flagged it on the qbank: treat as unsure
   fill('qid', s.qid);
   if (page.guesses[0]) { const x = concepts.find(k => k.id === page.guesses[0].id); if (x) fill('concept', x.label); }
