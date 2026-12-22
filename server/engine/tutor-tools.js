@@ -11,6 +11,7 @@ import { planToday, setItemDone, itemUid } from './plan.js';
 import { buildSession } from './session.js';
 import { reoptimizePlan } from './planReopt.js';
 import { saveStratNote } from './arsenal.js';
+import { applyPlanChanges } from './planPrompt.js';
 
 const bad = m => Object.assign(new Error(m), { status: 400 });
 const str = (v, name, max = 4000) => { if (typeof v !== 'string' || !v.trim()) throw bad(`${name} required`); return v.slice(0, max); };
@@ -141,6 +142,11 @@ export const TOOLS = {
   edit_plan_item: { kind: 'write', desc: "Rename a plan item or set status 'dropped' (skip, not deleted) / 'active'. args: {id, label?, status?}",
     check: a => { const o = { id: int(a.id, 'id') }; if (a.label) o.label = str(a.label, 'label', 300); if (['dropped', 'active'].includes(a.status)) o.status = a.status; if (Object.keys(o).length < 2) throw bad('nothing to change'); return o; },
     run: (e, a) => { const r = e.db.prepare(`UPDATE plan_item SET label=coalesce(?,label), status=coalesce(?,status), updated_at=${NOW()} WHERE id=?`).run(a.label ?? null, a.status ?? null, a.id); if (!r.changes) throw bad(`no plan item ${a.id}`); return { ok: true }; } },
+  edit_plan: { kind: 'write', clip: 4000, desc: "Change many plan items in ONE proposal: any mix of add, rename, move and remove (remove = dropped, not deleted). Done items and past dates are skipped. args: {ops:[{op:'add',date,label,cat?} | {op:'edit',id,label} | {op:'move',id,date} | {op:'remove',id}]} (max 200)",
+    check: a => { if (!Array.isArray(a.ops) || !a.ops.length) throw bad('ops required');
+      const ops = a.ops.slice(0, 200).filter(o => o && ['add', 'edit', 'move', 'remove'].includes(o.op));
+      if (!ops.length) throw bad('no valid ops'); return { ops }; },
+    run: (e, a) => { const r = applyPlanChanges(e.db, { ops: a.ops, today: S.today() }); return { applied: r.applied, skipped: r.rejected.length, skipped_why: r.rejected.slice(0, 10).map(x => x.reason) }; } },
   update_profile: { kind: 'write', desc: 'Change exam_date, target_score or daily_hours. args: {exam_date?, target_score?, daily_hours?}',
     check: a => { const o = {}; for (const k of ['exam_date', 'target_score', 'daily_hours']) if (a[k] != null) o[k] = a[k]; if (!Object.keys(o).length) throw bad('nothing to change'); return o; },
     run: (e, a) => S.updateProfile(e.db, a) },
@@ -175,7 +181,7 @@ export const TOOL_PROMPT = `TOOLS. You can read and change the student's app dat
 \`\`\`action
 {"tool":"name","args":{...}}
 \`\`\`
-Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and rearrange it (move_plan_items, reorder_anki_chapters, add_plan_item, edit_plan_item). When the student says "make this my schedule" or gives daily amounts (e.g. 2 QPack passages, 100 Anki reviews, 1 Anki chapter), use set_schedule: one proposal builds the whole range as daily checkboxes; ask only if the dates or counts are truly unclear, otherwise pick sensible ones (through Dec 31 for this QPacks+Anki month) and say what you chose. Set cat so each task shows in its tab: anki = Anki tab, uworld = Question Review (QPacks, UWorld, passages), read = Curriculum, fl = Full-Length Exams, review = Question Review. If you leave cat out it is guessed from the label. For plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
+Read tools run and you get the result in <tool_result>. Write tools are shown to the student as a card to Apply; they do not run until the student confirms, so say what you proposed. Use ids from reads, never guess ids. Only use a tool when it helps. anki_summary includes live_snapshot (what Anki is open on now, per-deck due counts) when the add-on has reported recently; check its fresh flag. You CAN see the whole study plan (plan_range, anki_chapters) and fully edit it: add, rename, move and remove items. For more than one change use edit_plan so it is one Apply card (read plan_range first for ids). Single changes can use move_plan_items, add_plan_item or edit_plan_item; reorder_anki_chapters reshuffles Anki chapters. When the student says "make this my schedule" or gives daily amounts (e.g. 2 QPack passages, 100 Anki reviews, 1 Anki chapter), use set_schedule: one proposal builds the whole range as daily checkboxes; ask only if the dates or counts are truly unclear, otherwise pick sensible ones (through Dec 31 for this QPacks+Anki month) and say what you chose. Set cat so each task shows in its tab: anki = Anki tab, uworld = Question Review (QPacks, UWorld, passages), read = Curriculum, fl = Full-Length Exams, review = Question Review. If you leave cat out it is guessed from the label. For plan questions read first, then propose. You cannot change Anki's own card scheduling, overwrite or delete notes, delete anything, or change sync, calendar, login or update settings; say so plainly if asked.
 ${''}Available tools:\n`;
 
 const ACTION_RE = /```action\s*\n?([\s\S]*?)```\s*$/;

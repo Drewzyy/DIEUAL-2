@@ -141,3 +141,21 @@ test('inferCat maps labels to the tab they belong in', async () => {
   assert.equal(inferCat('Walk', 'life'), 'life');
   assert.equal(inferCat('Something odd'), 'other');
 });
+
+test('edit_plan: one proposal adds, renames, moves and removes; skips bad ops', async () => {
+  const db = fresh(); const add = seedPlan(db);
+  const id = db.prepare("SELECT id FROM plan_item WHERE label LIKE 'UWorld%'").get().id;
+  assert.throws(() => vet({ tool: 'edit_plan', args: { ops: [] } }), /ops required/);
+  const a = TOOLS.add_plan_item.run({ db }, vet({ tool: 'add_plan_item', args: { date: add(1), label: 'Extra CARS' } }).args);
+  const v = vet({ tool: 'edit_plan', args: { ops: [
+    { op: 'move', id, date: add(4) }, { op: 'edit', id: a.id, label: 'CARS x2' },
+    { op: 'add', date: add(2), label: 'P/S Anki block', cat: 'anki' }, { op: 'remove', id: 999999 }, { op: 'nuke' }] } });
+  assert.equal(v.kind, 'write'); assert.equal(v.args.ops.length, 4);
+  const r = TOOLS.edit_plan.run({ db }, v.args);
+  assert.equal(r.applied, 3); assert.equal(r.skipped, 1);
+  assert.equal(db.prepare('SELECT date FROM plan_item WHERE id=?').get(id).date, add(4));
+  assert.equal(db.prepare('SELECT label FROM plan_item WHERE id=?').get(a.id).label, 'CARS x2');
+  assert.ok(db.prepare("SELECT 1 FROM plan_item WHERE label='P/S Anki block' AND date=?").get(add(2)));
+  TOOLS.edit_plan.run({ db }, vet({ tool: 'edit_plan', args: { ops: [{ op: 'remove', id: a.id }] } }).args);
+  assert.equal(db.prepare('SELECT status FROM plan_item WHERE id=?').get(a.id).status, 'dropped');
+});
