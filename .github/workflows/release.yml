@@ -113,6 +113,7 @@ jobs:
   desktop-macos:
     needs: [macos]
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -152,6 +153,8 @@ jobs:
 
   release:
     needs: [windows, macos, desktop-windows, desktop-macos]
+    # Ship Windows even if the macOS desktop build is cancelled or slow.
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.desktop-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
