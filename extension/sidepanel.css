@@ -164,3 +164,8 @@ textarea.long { min-height: 130px; overflow-y: hidden; }
 .cardpick { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 8px; margin: 8px 0; display: grid; gap: 6px; }
 .cardpick .row { display: flex; gap: 6px; }
 #cardpicks { margin-bottom: 10px; }
+.shotrow{display:flex;gap:8px;align-items:center;margin:6px 0;flex-wrap:wrap}
+.shots{display:flex;gap:6px;flex-wrap:wrap}
+.shot{position:relative;display:inline-block}
+.shot img{height:64px;border-radius:6px;border:1px solid #8884}
+.shot button{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#c33;color:#fff;cursor:pointer;line-height:20px;padding:0}

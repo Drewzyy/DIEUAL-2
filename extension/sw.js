@@ -70,7 +70,22 @@ async function prepareFigures({ images = [], tabId, windowId }) {
   return { images: out, failed };
 }
 
+// Whole visible tab as one JPEG, for the "Screenshot" button. Memory only.
+async function screenshotTab({ windowId }) {
+  const bmp = await createImageBitmap(await (await fetch(await chrome.tabs.captureVisibleTab(windowId, { format: 'png' }))).blob());
+  try { return await encodeJpeg(bmp, 0, 0, bmp.width, bmp.height); } finally { bmp.close?.(); }
+}
+// Any pasted or dropped image (data URL) shrunk the same way.
+async function shrinkImage({ dataUrl }) {
+  const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  try { return await encodeJpeg(bmp, 0, 0, bmp.width, bmp.height); } finally { bmp.close?.(); }
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === 'ascend:screenshot' || msg?.type === 'ascend:shrink') {
+    (msg.type === 'ascend:screenshot' ? screenshotTab(msg) : shrinkImage(msg)).then(image => reply({ image }), e => reply({ error: e.message }));
+    return true;
+  }
   if (msg?.type !== 'ascend:figures') return false;
   prepareFigures(msg).then(reply, e => reply({ images: [], failed: [e.message] }));
   return true;

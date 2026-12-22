@@ -417,6 +417,58 @@ function actionCard(a) {
   no.onclick = () => card.remove();
   card.append(label, ok, no); return card;
 }
+// ---------- Screenshots you attach (button, paste, drop) ----------
+// Sent with the next tutor or analyze call, ahead of page figures (server takes at most 3 images). Memory only, never stored.
+const SHOT_MAX = 3;
+let shots = [];
+function renderShots() {
+  const box = $('shots'); box.replaceChildren();
+  shots.forEach((im, i) => {
+    const w = document.createElement('span'); w.className = 'shot';
+    const img = document.createElement('img'); img.src = `data:${im.media_type};base64,${im.data}`; img.alt = 'screenshot';
+    const x = document.createElement('button'); x.textContent = '×'; x.title = 'Remove'; x.onclick = () => { shots.splice(i, 1); renderShots(); };
+    w.append(img, x); box.append(w);
+  });
+}
+function addShot(im) {
+  if (shots.length >= SHOT_MAX) return toast(`At most ${SHOT_MAX} screenshots per question`, 'bad');
+  shots.push(im); renderShots();
+}
+async function captureShot() {
+  const b = $('shotbtn'); b.disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const r = await chrome.runtime.sendMessage({ type: 'ascend:screenshot', windowId: tab?.windowId });
+    if (!r?.image) throw new Error(r?.error || 'could not capture this tab');
+    addShot(r.image);
+  } catch (e) { toast(`Screenshot failed: ${e.message}. Try a screenshot (Cmd+Shift+4 on Mac, Win+Shift+S on Windows) and paste it here.`, 'bad'); }
+  finally { b.disabled = false; }
+}
+async function addImageFile(file) {
+  if (!file || !/^image\//.test(file.type)) return;
+  const dataUrl = await new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = () => no(fr.error); fr.readAsDataURL(file); });
+  const r = await chrome.runtime.sendMessage({ type: 'ascend:shrink', dataUrl });
+  if (!r?.image) return toast(`Could not read that image: ${r?.error || 'unknown error'}`, 'bad');
+  addShot(r.image);
+}
+$('shotbtn').onclick = captureShot;
+$('ask').addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === 'file' && /^image\//.test(i.type)).map(i => i.getAsFile());
+  if (files.length) { e.preventDefault(); files.forEach(addImageFile); }
+});
+$('ask').addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
+$('ask').addEventListener('drop', e => {
+  const files = [...(e.dataTransfer?.files || [])].filter(f => /^image\//.test(f.type));
+  if (files.length) { e.preventDefault(); files.forEach(addImageFile); }
+});
+// Your screenshots first, then page figures, capped at the server's 3.
+function withShots(fig) {
+  if (!shots.length) return fig;
+  const images = [...shots, ...fig.images].slice(0, 3);
+  const dropped = shots.length + fig.images.length - images.length;
+  return { ...fig, images, failed: dropped > 0 ? [...fig.failed, `${dropped} page figure(s) left out (3 images max)`] : fig.failed };
+}
+
 async function askTutor(question) {
   const q = (question ?? $('ask').value).trim(); if (!q) return;
   const out = $('answer'); out.className = 'answer'; out.textContent = 'Thinking…';
@@ -427,11 +479,13 @@ async function askTutor(question) {
   $('asktutor').disabled = true;
   try {
     if ($('sendpage').checked) { out.textContent = 'Reading figures…'; fig = await figureImages(); out.textContent = 'Thinking…'; }
+    fig = withShots(fig);
     const r = await streamTutor(q, ctx, t => { out.textContent = t; out.scrollTop = out.scrollHeight; }, a => out.after(actionCard(a)), fig.images);
     const note = figureNote(fig, r.figures);
     if (note) out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: note }));
     if (r.citations) out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: 'From your vault: ' + r.citations.map(c => c.title).join(', ') }));
     if (question == null) $('ask').value = '';
+    if (shots.length) { out.append(Object.assign(document.createElement('div'), { className: 'meta', textContent: `Sent ${shots.length} screenshot(s).` })); shots = []; renderShots(); }
   } catch (e) { out.textContent = e.message; } finally { $('asktutor').disabled = false; }
 }
 
@@ -475,7 +529,7 @@ async function analyze(auto) {
   const btns = [$('analyze'), $('analyzelog')]; btns.forEach(b => { b.disabled = true; });
   const old = $('analyze').textContent; $('analyze').textContent = 'Analyzing…';
   try {
-    const fig = await figureImages();
+    const fig = withShots(await figureImages());
     const sr = await streamTutor(ANALYZE_PROMPT, ctx, undefined, undefined, fig.images);
     const note = figureNote(fig, sr.figures); if (note) toast(note, 'bad');
     const r = parseAnalysis(sr.text);
