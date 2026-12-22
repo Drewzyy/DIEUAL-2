@@ -70,21 +70,41 @@ function modal(title, ...body) {
   back.querySelector('button:last-child').focus({ preventScroll: true });
 }
 
+// ---------- score privacy ----------
+// One preference hides exam scores everywhere. Toggling rewrites the page in place so typed input is kept.
+const scoresHidden = () => localStorage.getItem('hideScores') === '1';
+const scoreText = v => scoresHidden() ? '•••' : String(v ?? '—');
+const scoreSpan = v => v == null || v === '' ? '—' : h('span', { 'data-score': String(v) }, scoreText(v));
+function applyScores() {
+  const off = scoresHidden();
+  document.body.classList.toggle('hide-scores', off);
+  document.querySelectorAll('[data-score]').forEach(e => (e.textContent = scoreText(e.dataset.score)));
+  document.querySelectorAll('input[data-score-input]').forEach(e => (e.type = off ? 'password' : 'number'));
+  document.querySelectorAll('button.eye').forEach(b => { b.textContent = off ? '🙈' : '👁'; b.setAttribute('aria-label', off ? 'Show scores' : 'Hide scores'); b.title = b.getAttribute('aria-label'); });
+}
+function eyeButton() {
+  const off = scoresHidden(), label = off ? 'Show scores' : 'Hide scores';
+  return h('button', { type: 'button', class: 'eye', 'aria-label': label, title: label, onclick: () => { try { localStorage.setItem('hideScores', scoresHidden() ? '0' : '1'); } catch {} applyScores(); } }, off ? '🙈' : '👁');
+}
+const scoreChart = (points, opts) => h('div', { class: 'score-chart' }, lineChart(points, opts));
+applyScores();
+
 // ---------- routing ----------
 const ROUTES = [
-  ['dashboard', 'Dashboard', '◎'], ['session', "Today's Session", '▷'], ['calendar', 'Calendar', '▦'], ['tutor', 'AI Tutor', '✦'], ['practice', 'Practice Exams', '◴'],
-  ['missed', 'Question Analytics', '✕'], ['drill', 'Weak-Topic Drill', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki & Retention', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
-  ['strategies', 'Strats', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Analytics', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
+  ['dashboard', 'Dashboard', '◎'], ['session', 'Today', '▷'], ['calendar', 'Calendar', '▦'], ['tutor', 'Tutor', '✦'], ['practice', 'Practice Exams', '◴'],
+  ['missed', 'Past problems', '✕'], ['drill', 'Learn / practice', '⚡'], ['plan', 'Plan Re-optimizer', '⇄'], ['anki', 'Anki', '↻'], ['curriculum', 'Curriculum', '≡'], ['exams', 'Full-Length Exams', '◷'],
+  ['strategies', 'Strategy', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Stats', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
 const VIEWS = {};
-let current = 'dashboard';
+let current = 'session';
 let goSeq = 0;
 async function go(route) {
-  document.body.classList.remove('focus-mode');
+  if (route === 'missions') route = 'session'; // old links: the checklist lives in Today
+  if (route !== 'session') document.body.classList.remove('focus-mode');
   // Re-rendering the same view (e.g. after ticking a checkbox) keeps the scroll position instead of jumping to the top.
-  const same = (VIEWS[route] ? route : 'dashboard') === current && $('#main').childElementCount > 0;
+  const same = (VIEWS[route] ? route : 'session') === current && $('#main').childElementCount > 0;
   const keep = same ? [window.scrollY, $('#main').scrollTop, document.scrollingElement?.scrollTop || 0] : null;
-  current = VIEWS[route] ? route : 'dashboard';
+  current = VIEWS[route] ? route : 'session';
   if (location.hash.slice(1) !== current) history.replaceState(null, '', '#' + current);
   renderNav();
   const main = $('#main');
@@ -93,11 +113,11 @@ async function go(route) {
   try { const [v, tt] = await Promise.all([VIEWS[current](), tabTasks(current)]); if (tok !== goSeq) return; if (tt && v.children.length) v.insertBefore(tt, [...v.children].find(c => c.tagName !== 'H1' && !c.classList.contains('sub')) || null); main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
   main.focus({ preventScroll: true });
   if (keep) { main.scrollTop = keep[1]; if (document.scrollingElement) document.scrollingElement.scrollTop = keep[2]; window.scrollTo(0, keep[0]); }
-  renderCountdown();
+  renderCountdown(); updateMini();
 }
 const refreshCurrentView = () => go(current);
 let openMissed = 0;
-const PRIMARY = ['dashboard', 'session', 'calendar', 'missed', 'drill', 'strategies', 'plan', 'anki', 'settings'];
+const PRIMARY = ['session', 'calendar', 'missed', 'analytics', 'drill', 'strategies', 'tutor', 'anki', 'settings'];
 function renderNav() {
   const link = ([id, label, icon]) => h('a', { href: '#' + id, class: id === current ? 'active' : '', 'data-tour': 'nav-' + id, 'aria-current': id === current ? 'page' : null },
     h('span', { 'aria-hidden': 'true', style: { width: '16px', textAlign: 'center' } }, icon), label, id === 'missed' && openMissed ? h('span', { class: 'badge' }, openMissed) : null);
@@ -123,7 +143,7 @@ function lineChart(points, { w = 520, hgt = 160, min, max, label = v => v } = {}
   const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`); svg.setAttribute('width', '100%'); svg.setAttribute('role', 'img');
   const add = (t, a, txt) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); if (txt != null) e.textContent = txt; svg.append(e); return e; };
-  for (const v of [lo, (lo + hi) / 2, hi]) { add('line', { x1: 30, x2: w - 10, y1: y(v), y2: y(v), stroke: 'currentColor', 'stroke-opacity': .1 }); add('text', { x: 0, y: y(v) + 3 }, Math.round(v)); }
+  for (const v of [lo, (lo + hi) / 2, hi]) { add('line', { x1: 30, x2: w - 10, y1: y(v), y2: y(v), stroke: 'currentColor', 'stroke-opacity': .1 }); add('text', { x: 0, y: y(v) + 3, class: 'y-val' }, Math.round(v)); }
   const series = (key, color, dash) => { const pts = points.filter(p => p[key] != null); if (!pts.length) return;
     add('polyline', { points: pts.map(p => `${x(points.indexOf(p))},${y(p[key])}`).join(' '), fill: 'none', stroke: color, 'stroke-width': 2, 'stroke-dasharray': dash || '' });
     for (const p of pts) add('circle', { cx: x(points.indexOf(p)), cy: y(p[key]), r: 3, fill: color }); };
@@ -191,15 +211,15 @@ VIEWS.dashboard = async () => {
         nextTask ? h('div', { class: 'why' }, nextTask.reason) : null),
       h('button', { class: 'primary', onclick: () => go('missions') }, 'Open mission'))),
     h('div', { class: 'grid' },
-      h('div', { class: 'card c3' }, h('h2', {}, 'Latest full-length', info('readiness')), h('div', { class: 'stat' }, latest ? latest.total : '—', latest ? h('small', {}, fmtDate(latest.taken_on)) : null),
-        h('div', { class: 'muted' }, PROFILE.target_score && latest ? `${PROFILE.target_score - latest.total > 0 ? PROFILE.target_score - latest.total + ' below' : 'at or above'} target` : `${ex.exams.length} logged`)),
+      h('div', { class: 'card c3' }, h('h2', {}, 'Latest full-length', info('readiness'), eyeButton()), h('div', { class: 'stat' }, scoreSpan(latest?.total), latest ? h('small', {}, fmtDate(latest.taken_on)) : null),
+        h('div', { class: 'muted' }, PROFILE.target_score && latest ? [scoreSpan(PROFILE.target_score - latest.total > 0 ? `${PROFILE.target_score - latest.total} below` : 'at or above'), ' target'] : `${ex.exams.length} logged`)),
       h('div', { class: 'card c3' }, h('h2', {}, 'Questions'), h('div', { class: 'stat' }, a.n || 0, h('small', {}, a.n ? pct(a.k / a.n) + ' correct' : '')), h('div', { class: 'muted' }, `${a.week || 0} this week · `, h('a', { href: '#reports', id: 'dash-report-link' }, 'Weekly report'))),
       h('div', { class: 'card c3' }, h('h2', {}, 'Anki retention', info('anki')), h('div', { class: 'stat' }, pct(anki.retention_30d), h('small', {}, '30d')), h('div', { class: 'muted' }, anki.total ? `${anki.due_known ? `${anki.due_today} due · ` : ''}${anki.total} cards` : 'Not synced')),
       h('div', { class: 'card c3' }, h('h2', {}, 'Streak', info('streak')), h('div', { class: 'stat' }, s.streak, h('small', {}, `days · L${s.level}`)),
         h('div', { class: 'week', style: { marginTop: '6px' } }, s.last7.map(x => h('span', { class: x.active ? 'on' : '', title: x.date }, 'SMTWTFS'[new Date(x.date + 'T12:00:00').getDay()])))),
-      h('div', { class: 'card c7' }, h('h2', {}, 'Score trajectory', info('readiness')),
-        lineChart(ex.exams.filter(e => e.total).map((e, i) => ({ x: e.taken_on, y: e.total, y2: ex.rolling[i]?.avg3 })), { min: 472, max: 528, label: fmtDate }),
-        h('div', { class: 'muted', style: { fontSize: '12px' } }, ex.enough_data ? `Trend ${ex.trend_per_30d >= 0 ? '+' : ''}${ex.trend_per_30d.toFixed(1)} pts / 30 days · SD ${ex.sd.toFixed(1)} (descriptive, not a prediction)` : 'Trend appears after 3 scored exams.')),
+      h('div', { class: 'card c7' }, h('h2', {}, 'Score trajectory', info('readiness'), eyeButton()),
+        scoreChart(ex.exams.filter(e => e.total).map((e, i) => ({ x: e.taken_on, y: e.total, y2: ex.rolling[i]?.avg3 })), { min: 472, max: 528, label: fmtDate }),
+        h('div', { class: 'muted', style: { fontSize: '12px' } }, ex.enough_data ? ['Trend ', scoreSpan(`${ex.trend_per_30d >= 0 ? '+' : ''}${ex.trend_per_30d.toFixed(1)}`), ' pts / 30 days · SD ', scoreSpan(ex.sd.toFixed(1)), ' (descriptive, not a prediction)'] : 'Trend appears after 3 scored exams.')),
       h('div', { class: 'card c5' }, h('h2', {}, 'Section accuracy', info('sections')),
         bars(dash.sections.filter(x => x.section !== '?').map(x => ({ label: SECTION_NAMES[x.section] || x.section, value: `${pct(x.accuracy)} · n=${x.n}`, frac: x.accuracy })))),
       h('div', { class: 'card c6' }, h('h2', {}, 'Weakest concepts', info('weakest')), dash.weakest.length ? h('table', {}, h('tr', {}, h('th', {}, 'Concept'), h('th', {}, 'Record'), h('th', {}, 'Recall est.')),
@@ -259,14 +279,14 @@ function arsenalRow(r, g) {
   const bits = [];
   if (p.tracked) bits.push(`${p.done}/${p.total} planned tasks`);
   if (p.qs_planned) bits.push(`${p.qs_done}/${p.qs_planned} planned questions`);
-  if (r.score) bits.push(`scored ${r.score}`);
+  if (r.score) bits.push(h('span', {}, 'scored ', scoreSpan(r.score)));
   if (r.cards) bits.push(`${r.cards.count} cards in Anki`);
   return h('div', { class: 'arsenal-row' },
     h('div', { class: 'row between', style: { gap: '8px' } }, h('b', {}, r.name), h('span', { class: 'row', style: { gap: '6px' } }, r.complete ? h('span', { class: 'tag good' }, 'All planned tasks done') : null, r.status ? h('span', { class: 'tag' }, r.status) : null)),
     r.detail ? h('div', { class: 'muted', style: { fontSize: '12px' } }, r.detail + (r.phase ? ` · ${r.phase}` : '')) : null,
     p.tracked ? h('div', { class: 'bar', style: { margin: '6px 0 4px' } }, h('i', { style: { width: pct(p.done / p.total) } })) : h('div', { class: 'muted', style: { fontSize: '12px', margin: '4px 0' } }, 'No plan items match this resource, so no progress is shown.'),
     h('div', { class: 'row', style: { gap: '12px', flexWrap: 'wrap', fontSize: '12px' } },
-      bits.length ? h('span', {}, bits.join(' · ')) : null,
+      bits.length ? h('span', {}, bits.map((b, i) => [i ? ' · ' : '', b])) : null,
       p.overdue ? h('span', { class: 'warn' }, `${p.overdue} overdue`) : null,
       pc.per_day != null && pc.remaining ? h('span', { class: g.level === 'critical' ? 'warn' : 'muted' }, `needs ${pc.per_day}/day${pc.qs_per_day ? ` (${pc.qs_per_day} Qs/day)` : ''} to finish by ${fmtDate(g.expires_on)}`) : null,
       pc.scheduled_after_expiry ? h('span', { class: 'bad' }, `${pc.scheduled_after_expiry} unfinished tasks are scheduled after it expires`) : null,
@@ -576,8 +596,10 @@ function openTutor(prefill = '', ctx = {}) {
   $('#tctx').textContent = `on ${d._ctx.screen}`;
   if (prefill) sendTutor(prefill, d._ctx); else $('#tq').focus();
 }
+const FOLLOW_UPS = [['simpler', 'Simpler', 'Explain that more simply.'], ['example', 'Example', 'Give me a concrete example of that.'], ['quiz', 'Quiz me', 'Quiz me on that.'], ['deeper', 'Go deeper', 'Go deeper on that.']];
 async function sendTutor(q, ctx) {
   if (!q.trim()) return;
+  const { style, ...base } = ctx; // a follow-up style applies to that one question only
   const msgs = $('#msgs');
   msgs.append(h('div', { class: 'msg user' }, q));
   const out = h('div', { class: 'msg' }, ''), meta = h('div', { class: 'meta' }, 'thinking…');
@@ -585,7 +607,7 @@ async function sendTutor(q, ctx) {
   const t0 = performance.now(); let first = null, text = '';
   try {
     const r = await fetch('/api/tutor', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ascend-token': TOKEN },
-      body: JSON.stringify({ question: q, context: { ...ctx, conversation: tutorState.conversation }, history: tutorState.history }) });
+      body: JSON.stringify({ question: q, context: { ...ctx, surface: 'app', conversation: tutorState.conversation }, history: tutorState.history }) });
     if (!r.ok) throw new Error((await r.json()).error);
     const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
     for (;;) {
@@ -601,16 +623,30 @@ async function sendTutor(q, ctx) {
         if (type === 'done') meta.replaceChildren(`${data.offline ? 'offline' : data.model}${first ? ` · first text ${Math.round(first)} ms` : ''}`,
           data.teaching ? h('span', { class: 'tag', title: 'Socratic teaching: you attempt first, at most 2 hints, then the answer with the reason and one retrieval question' }, { ask: 'Socratic: your turn to try', hint1: 'Socratic: hint 1 of 2', hint2: 'Socratic: hint 2 of 2', final: 'Answer, reason, retrieval question' }[data.teaching.stage]) : null,
           data.method ? h('span', { class: 'tag', 'data-method': data.method, title: 'The tutor explained this one with a method chosen in rotation and remembered it. Analytics → What works for you compares them after enough of your own data.' }, `Method: ${({ analogy: 'analogy', worked_example: 'worked example', diagram: 'diagram description', mnemonic: 'mnemonic' })[data.method]}`) : null,
-          data.teaching && data.teaching.stage !== 'final' ? h('button', { class: 'ghost', style: { fontSize: '11px', padding: '2px 6px' }, onclick: e => { e.target.remove(); sendTutor('Just tell me the answer.', ctx); } }, 'Just show me the answer') : null,
+          data.teaching && data.teaching.stage !== 'final' ? h('button', { class: 'ghost', style: { fontSize: '11px', padding: '2px 6px' }, onclick: e => { e.target.remove(); sendTutor('Just tell me the answer.', base); } }, 'Just show me the answer') : null,
           ...(data.citations || []).map(c => h('button', { class: 'ghost', style: { fontSize: '11px', padding: '2px 6px' }, onclick: () => showNote(c.path) }, `📄 ${c.title}`)));
       }
     }
     tutorState.history.push({ role: 'user', content: q }, { role: 'assistant', content: text });
+    out.parentNode.append(h('div', { class: 'row follow-ups' }, FOLLOW_UPS.map(([k, label, ask]) => h('button', { class: 'ghost', 'data-style': k, onclick: () => sendTutor(ask, { ...base, style: k }) }, label))));
+    msgs.scrollTop = msgs.scrollHeight;
   } catch (e) { meta.textContent = ''; out.replaceChildren(h('span', { class: 'bad' }, e.message)); }
 }
+// One plain sentence per op of a batch plan edit. Item names come from the stored schedule.
+function planOpsList(ops) {
+  const day = d => d ? new Date(d + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : 'no date';
+  const list = h('ul', { class: 'plan-ops', style: { margin: '6px 0', paddingLeft: '18px', fontSize: '13px' } });
+  const draw = names => list.replaceChildren(...ops.map(o => { const name = names.has(+o.id) ? `"${names.get(+o.id)}"` : `item ${o.id}`;
+    return h('li', {}, o.op === 'add' ? `Add "${o.label}" on ${day(o.date)}` : o.op === 'move' ? `Move ${name} to ${day(o.date)}` : o.op === 'edit' ? `Rename ${name} to "${o.label}"` : `Remove ${name}`); }));
+  draw(new Map());
+  api('/plan/schedule').then(days => draw(new Map(days.flatMap(d => d.items.map(i => [i.id, i.label]))))).catch(() => {});
+  return list;
+}
+const appliedText = r => r?.applied == null ? 'Applied' : `Applied ${r.applied} change${r.applied === 1 ? '' : 's'}${r.skipped ? `, skipped ${r.skipped}: ${(r.skipped_why || []).join('; ')}` : ''}`;
 // Plain-language view of a proposed change. Never prints null/undefined.
 function actionSummary(a) {
   const x = a.args || {}, dn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (a.tool === 'edit_plan') return planOpsList(x.ops || []);
   if (a.tool === 'set_schedule') return h('div', { style: { margin: '6px 0' } },
     h('div', { class: 'muted' }, `${fmtDate(x.start)} to ${fmtDate(x.end)}${x.weekdays ? ' on ' + x.weekdays.map(d => dn[d]).join(', ') : ', every day'}${x.replace ? '. Replaces unfinished items on those days (kept, not deleted).' : '. Added to what is already there.'}`),
     h('ul', { style: { margin: '6px 0', paddingLeft: '18px' } }, (x.tasks || []).map(t => h('li', {}, t.count ? `${t.label}: ${t.count}${t.unit ? ' ' + t.unit : ''}` : t.label))));
@@ -626,7 +662,7 @@ function actionCard(a) {
     actionSummary(a),
     h('button', { class: 'primary', onclick: async e => { e.target.disabled = true;
       try { const r = await fetch(`/api/tutor/action/${a.id}/confirm`, { method: 'POST', headers: { 'x-ascend-token': TOKEN } });
-        const j = await r.json(); if (!r.ok) throw new Error(j.error); status.textContent = ' Applied.'; toast('Applied'); refreshCurrentView?.();
+        const j = await r.json(); if (!r.ok) throw new Error(j.error); const done = appliedText(j.result); status.textContent = ` ${done}.`; toast(done); refreshCurrentView?.();
         tutorState.history.push({ role: 'user', content: `[Applied ${a.tool}]` });
       } catch (er) { status.textContent = ' ' + er.message; e.target.disabled = false; } } }, 'Apply'),
     h('button', { class: 'ghost', onclick: e => { card.remove(); } }, 'Dismiss'), status);
@@ -968,13 +1004,13 @@ VIEWS.exams = async () => {
     try { await api('/exams', { method: 'POST', body: { taken_on: v('e-date'), provider: v('e-prov'), name: v('e-name'), total: v('e-total') || undefined, cp: v('e-cp'), cars: v('e-cars'), bb: v('e-bb'), ps: v('e-ps'), notes: v('e-notes') } });
       toast('Exam logged'); go('exams'); } catch (er) { fail(er); } } },
     ...[['e-date', 'Date', 'date'], ['e-prov', 'Provider', 'text', 'AAMC'], ['e-name', 'Exam name', 'text', 'FL 1'], ['e-total', 'Total (auto if sections given)', 'number'], ['e-cp', 'C/P', 'number'], ['e-cars', 'CARS', 'number'], ['e-bb', 'B/B', 'number'], ['e-ps', 'P/S', 'number'], ['e-notes', 'Notes', 'text']]
-      .map(([id, l, type, ph]) => h('div', {}, h('label', { for: id }, l), h('input', { id, type, placeholder: ph || '', value: id === 'e-prov' ? 'AAMC' : null, min: type === 'number' ? (id === 'e-total' ? 472 : 118) : null, max: type === 'number' ? (id === 'e-total' ? 528 : 132) : null }))),
+      .map(([id, l, type, ph]) => h('div', {}, h('label', { for: id }, l, id === 'e-total' ? eyeButton() : null), h('input', { id, type: type === 'number' && scoresHidden() ? 'password' : type, 'data-score-input': type === 'number' ? '' : null, inputmode: type === 'number' ? 'numeric' : null, autocomplete: type === 'number' ? 'off' : null, placeholder: ph || '', value: id === 'e-prov' ? 'AAMC' : null, min: type === 'number' ? (id === 'e-total' ? 472 : 118) : null, max: type === 'number' ? (id === 'e-total' ? 528 : 132) : null }))),
     h('div', { style: { alignSelf: 'end' } }, h('button', { class: 'primary', type: 'submit' }, 'Log exam')));
   return page('Full-Length Exams', 'exams', null, h('div', { class: 'grid' },
-    h('div', { class: 'card c12' }, h('h2', {}, 'Trajectory', info('readiness')), lineChart(t.exams.filter(e => e.total).map((e, i) => ({ x: e.taken_on, y: e.total, y2: t.rolling[i]?.avg3 })), { min: 472, max: 528, label: fmtDate })),
+    h('div', { class: 'card c12' }, h('h2', {}, 'Trajectory', info('readiness'), eyeButton()), scoreChart(t.exams.filter(e => e.total).map((e, i) => ({ x: e.taken_on, y: e.total, y2: t.rolling[i]?.avg3 })), { min: 472, max: 528, label: fmtDate })),
     h('div', { class: 'card c12' }, h('h2', {}, 'Log an exam'), form),
     h('div', { class: 'card c12' }, t.exams.length ? h('table', {}, h('tr', {}, ['Date', 'Provider', 'Name', 'Total', 'C/P', 'CARS', 'B/B', 'P/S', 'Notes'].map(x => h('th', {}, x))),
-      [...t.exams].reverse().map(e => h('tr', {}, [fmtDate(e.taken_on), e.provider, e.name, e.total, e.cp, e.cars, e.bb, e.ps, e.notes].map(x => h('td', {}, x ?? '—'))))) : h('div', { class: 'empty' }, 'No exams yet.'))));
+      [...t.exams].reverse().map(e => h('tr', {}, [fmtDate(e.taken_on), e.provider, e.name, ...[e.total, e.cp, e.cars, e.bb, e.ps].map(scoreSpan), e.notes].map(x => h('td', {}, x ?? '—'))))) : h('div', { class: 'empty' }, 'No exams yet.'))));
 };
 
 // ---------- Analytics ----------
@@ -1065,10 +1101,10 @@ VIEWS.practice = async () => {
   clearInterval(examTimer);
   const [av, sets] = await Promise.all([api('/exam-sets/availability'), api('/exam-sets')]);
   const pastList = h('div', { class: 'card', style: { marginTop: '16px' } }, h('h2', {}, 'Your sets'),
-    sets.length ? h('table', {}, h('tr', {}, ['Set', 'Status', 'Score', 'Time', ''].map(x => h('th', {}, x))), sets.map(s => h('tr', {},
+    sets.length ? h('table', {}, h('tr', {}, ['Set', 'Status', 'Score', 'Time', ''].map(x => h('th', {}, x, x === 'Score' ? eyeButton() : null))), sets.map(s => h('tr', {},
       h('td', {}, s.title, h('div', { class: 'muted', style: { fontSize: '11px' } }, fmtDate(s.created_at))),
       h('td', {}, h('span', { class: 'tag ' + (s.status === 'finished' ? 'good' : 'warn') }, s.status === 'finished' ? 'finished' : 'in progress')),
-      h('td', {}, s.status === 'finished' ? `${s.score_correct}/${s.question_total} (${pct(s.score_correct / s.question_total)})` : '—'),
+      h('td', {}, s.status === 'finished' ? scoreSpan(`${s.score_correct}/${s.question_total} (${pct(s.score_correct / s.question_total)})`) : '—'),
       h('td', {}, s.status === 'finished' ? fmtClock(s.elapsed_sec || 0) + (s.timed ? ` of ${fmtClock(s.time_limit_sec)}` : ' untimed') : s.timed ? `${fmtClock(s.time_limit_sec)} limit` : 'untimed'),
       h('td', { class: 'row', style: { justifyContent: 'flex-end' } },
         h('button', { class: s.status === 'finished' ? '' : 'primary', onclick: async () => { try { const full = await api('/exam-sets/' + s.id); full.status === 'finished' ? examReview(full) : examRun(full); } catch (e) { fail(e); } } }, s.status === 'finished' ? 'Review' : 'Resume'),
@@ -1202,7 +1238,7 @@ function examReview(set, { justFinished = false } = {}) {
   };
   main.replaceChildren(page('Set results', null, set.title,
     h('div', { class: 'grid' },
-      h('div', { class: 'card c4' }, h('div', { class: 'stat', id: 'rv-score' }, `${s.correct}/${s.total}`), h('div', { class: 'muted' }, `${pct(s.score)} correct${s.unanswered ? ` · ${s.unanswered} unanswered counted wrong` : ''}`)),
+      h('div', { class: 'card c4' }, h('div', { class: 'row', style: { gap: '4px' } }, h('div', { class: 'stat', id: 'rv-score' }, scoreSpan(`${s.correct}/${s.total}`)), eyeButton()), h('div', { class: 'muted' }, scoreSpan(pct(s.score)), ` correct${s.unanswered ? ` · ${s.unanswered} unanswered counted wrong` : ''}`)),
       h('div', { class: 'card c4' }, h('div', { class: 'stat' }, fmtClock(set.elapsed_sec || s.total_seconds)), h('div', { class: 'muted' }, set.timed ? `of ${fmtClock(set.time_limit_sec)} allowed` : 'untimed', s.avg_seconds ? ` · ${s.avg_seconds}s per answered question (pace ${Math.round(s.expected_seconds / s.total)}s)` : '')),
       h('div', { class: 'card c4' }, h('div', { class: 'stat' }, s.flagged), h('div', { class: 'muted' }, 'flagged for review'),
         missesLogged ? h('div', { style: { marginTop: '6px' } }, h('a', { href: '#missed' }, `${missesLogged} question${missesLogged > 1 ? 's' : ''} sent to Missed Questions`)) : h('div', { class: 'muted' }, 'Nothing sent to Missed Questions'))),
@@ -1251,9 +1287,10 @@ VIEWS.reports = async () => {
         r.anki.weekly.filter(w => w.n).length >= 2 ? lineChart(r.anki.weekly.filter(w => w.n).map(w => ({ x: fmtDate(w.start), y: w.retention * 100 })), { min: 50, max: 100 }) : null, note(r.anki.note)),
       h('div', { class: 'card c6' }, h('h2', {}, 'Error types'), r.errors.categories.length ? h('table', {}, h('tr', {}, ['Type', 'Now', 'Before', 'Shift'].map(x => h('th', {}, x))),
         r.errors.categories.slice(0, 10).map(c => h('tr', {}, h('td', {}, c.category.replace(/_/g, ' ')), h('td', {}, c.n), h('td', { class: 'muted' }, c.prev_n), h('td', { class: c.delta > 0 ? 'bad' : c.delta < 0 ? 'good' : 'muted' }, `${c.delta > 0 ? '+' : ''}${c.delta}`)))) : h('div', { class: 'empty' }, 'No classified misses yet.'), note(r.errors.note)),
-      h('div', { class: 'card c6' }, h('h2', {}, 'Full-length scores'), r.full_lengths.in_period.length ? h('table', {}, h('tr', {}, ['Date', 'Exam', 'Total', 'CP', 'CARS', 'BB', 'PS'].map(x => h('th', {}, x))),
-        r.full_lengths.in_period.map(e => h('tr', {}, h('td', {}, fmtDate(e.taken_on)), h('td', {}, `${e.provider}${e.name ? ' ' + e.name : ''}`), h('td', {}, e.total ?? '—'), ...['cp', 'cars', 'bb', 'ps'].map(k => h('td', {}, e[k] ?? '—'))))) : h('div', { class: 'empty' }, 'No full-length in this period.'),
-        r.full_lengths.latest_delta ? h('p', {}, 'Change vs previous full-length: ', h('b', { class: r.full_lengths.latest_delta.total >= 0 ? 'good' : 'bad' }, `${r.full_lengths.latest_delta.total > 0 ? '+' : ''}${r.full_lengths.latest_delta.total}`), ` (${r.full_lengths.latest_delta.from_total} on ${fmtDate(r.full_lengths.latest_delta.from)})`) : null, note(r.full_lengths.note))),
+      h('div', { class: 'card c6' }, h('h2', {}, 'Full-length scores', eyeButton()), r.full_lengths.in_period.length ? h('table', {}, h('tr', {}, ['Date', 'Exam', 'Total', 'CP', 'CARS', 'BB', 'PS'].map(x => h('th', {}, x))),
+        r.full_lengths.in_period.map(e => h('tr', {}, h('td', {}, fmtDate(e.taken_on)), h('td', {}, `${e.provider}${e.name ? ' ' + e.name : ''}`), h('td', {}, scoreSpan(e.total)), ...['cp', 'cars', 'bb', 'ps'].map(k => h('td', {}, scoreSpan(e[k])))))) : h('div', { class: 'empty' }, 'No full-length in this period.'),
+        r.full_lengths.latest_delta ? h('p', {}, 'Change vs previous full-length: ', h('b', { class: r.full_lengths.latest_delta.total >= 0 ? 'good' : 'bad' }, scoreSpan(`${r.full_lengths.latest_delta.total > 0 ? '+' : ''}${r.full_lengths.latest_delta.total}`)), ' (', scoreSpan(r.full_lengths.latest_delta.from_total), ` on ${fmtDate(r.full_lengths.latest_delta.from)})`) : null,
+        r.full_lengths.note ? h('p', { class: 'muted', style: { fontSize: '12.5px' } }, r.full_lengths.note.split(/\((\d{3})\)/).map((t, i) => i % 2 ? ['(', scoreSpan(t), ')'] : t)) : null)),
     h('h2', { style: { marginTop: '20px' } }, 'Concepts: improving, stagnating, declining'), note(r.concepts.note),
     h('div', { class: 'grid' }, concList('Improving', r.concepts.improving, 'None classified yet.'), concList('Stagnating', r.concepts.stagnating, 'None classified yet.'), concList('Declining', r.concepts.declining, 'None classified yet.')),
     h('p', { class: 'muted', style: { fontSize: '12px' } }, r.concepts.method, r.concepts.insufficient ? ` ${r.concepts.insufficient} concept${r.concepts.insufficient > 1 ? 's' : ''} practiced this period had too few attempts to classify.` : ''));
@@ -1765,10 +1802,10 @@ VIEWS.help = async () => {
 // ---------- Guided tour ----------
 const TOUR = [
   ['countdown', 'Exam countdown', 'Always visible. Set your exam date and target in Settings.', 'dashboard'],
-  ['nav-missions', 'Daily missions', 'Your plan for today, rebuilt from your data with a reason for every task.', 'dashboard'],
+  ['nav-session', 'Today', 'Your plan for today, rebuilt from your data with a reason for every task.', 'dashboard'],
   ['tutor', 'AI tutor', 'Ask anything from any screen. It knows where you are and what you struggle with.', 'dashboard'],
   ['nav-questions', 'Question Lab', 'Log every practice question with confidence. This is what makes the system smart.', 'dashboard'],
-  ['nav-missed', 'Question analytics', 'Your stats and what you said on every question. Misses still to fix sit in the queue below.', 'dashboard'],
+  ['nav-missed', 'Past problems', 'Your stats and what you said on every question. Misses still to fix sit in the queue below.', 'dashboard'],
   ['nav-anki', 'Anki', 'Sync review history to measure real retention.', 'dashboard'],
   ['nav-strategies', 'Strategies', 'Timing, advice and your own notes per section. The Dashboard shows Your arsenal: resources, expiry countdowns and derived progress.', 'dashboard'],
   ['nav-obsidian', 'Obsidian', 'Your permanent knowledge vault, searchable by you and the tutor.', 'dashboard'],
@@ -1881,14 +1918,156 @@ function applyTheme() {
     CONCEPTS = cur.flatMap(t => t.concepts.map(c => ({ ...c, topic_name: t.name })));
   } catch (e) { $('#main').replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Cannot reach the local engine'), h('p', {}, e.message))); return; }
   applyTheme(); renderPomo(); watchUpdate(); document.getElementById("update-btn")?.addEventListener("click", e => quickUpdate(e.currentTarget)); startNotifications();
-  await go(location.hash.slice(1) || 'dashboard');
+  await go(location.hash.slice(1) || 'session');
   if (!PROFILE.onboarding?.tour) setTimeout(() => startTour(0), 400);
 })();
 
 // ---------- guided session ----------
-const SESS = { i: 0, timer: null, left: 0, mute: false, started: null };
+// The timer is a timestamp (endsAt while running, pausedLeft while paused), independent of the view:
+// list edits, re-renders and page changes never stop it. SESS.key is the step being viewed, SESS.tkey the step being timed.
+const SESS = { i: 0, mute: false, key: null, draft: {}, tkey: null, title: '', total: 0, endsAt: null, pausedLeft: null, over: false, started: null, paint: null };
 window.SESS = SESS; // exposed for e2e
 const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
+const sessLeft = () => SESS.endsAt ? Math.max(0, Math.ceil((SESS.endsAt - Date.now()) / 1000)) : SESS.pausedLeft || 0;
+function startTimer(st, total, left = total) {
+  if (SESS.tkey !== st.key) SESS.started = null;
+  Object.assign(SESS, { tkey: st.key, title: st.title, total, endsAt: Date.now() + left * 1000, pausedLeft: null, over: false });
+  SESS.started ||= new Date().toISOString();
+}
+function clearTimer() { Object.assign(SESS, { tkey: null, title: '', total: 0, endsAt: null, pausedLeft: null, over: false, started: null }); setFocus(false); updateMini(); }
+function updateMini() {
+  const el = $('#mini-timer'); if (!el) return;
+  el.hidden = !SESS.tkey || (current === 'session' && SESS.key === SESS.tkey);
+  if (el.hidden) return;
+  el.querySelector('.mini-title').textContent = SESS.title;
+  el.querySelector('.mini-time').textContent = SESS.over ? 'Time!' : `${SESS.endsAt ? '' : '⏸ '}${fmtClock(sessLeft())}`;
+}
+function sessTick() {
+  if (SESS.endsAt && Date.now() >= SESS.endsAt) {
+    SESS.endsAt = null; SESS.pausedLeft = 0; SESS.over = true; setFocus(false);
+    if (current !== 'session') toast(`Time: ${SESS.title}`);
+    speak('Time. Finished, keep going, or move on?');
+  }
+  SESS.paint?.(); updateMini();
+}
+setInterval(sessTick, 250);
+$('#mini-open').onclick = e => { e.preventDefault(); SESS.key = SESS.tkey; go('session'); };
+$('#mini-stop').onclick = () => { clearTimer(); SESS.paint?.(); };
+
+// ---- list row gestures (pointer events) ----
+function undoToast(msg, undo) {
+  document.querySelector('.undo-toast')?.remove();
+  const el = h('div', { class: 'undo-toast', role: 'status', 'data-testid': 'undo-toast' }, h('span', {}, msg),
+    h('button', { onclick: async () => { el.remove(); try { await undo(); } catch (er) { fail(er); } } }, 'Undo'));
+  document.body.append(el); setTimeout(() => el.remove(), 7000);
+}
+const closeRowMenu = () => document.querySelector('.row-menu')?.remove();
+document.addEventListener('pointerdown', e => { if (!e.target.closest?.('.row-menu')) closeRowMenu(); }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenu(); });
+let wheelLock = 0; // trackpad momentum keeps firing after a row is gone; it must not delete the next one
+function rowGestures(row, handle, { onDelete, onEdit, onDrop }) {
+  let held = false; // true once a drag or swipe happened, so the click that follows is ignored
+  const release = () => setTimeout(() => (held = false), 0);
+  const track = (move, up) => {
+    const end = e => { removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); up(e.type === 'pointercancel'); };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  };
+  handle.addEventListener('contextmenu', e => e.preventDefault());
+  handle.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    e.preventDefault(); held = false;
+    const x = e.clientX, y = e.clientY; let dragging = false;
+    const hold = setTimeout(() => { dragging = held = true; row.classList.add('dragging'); closeRowMenu(); }, 250);
+    track(ev => {
+      if (!dragging) { if (Math.hypot(ev.clientX - x, ev.clientY - y) > 8) { clearTimeout(hold); held = true; } return; }
+      const list = row.parentNode, others = [...list.querySelectorAll('.sess-row')].filter(r => r !== row);
+      const before = others.find(r => { const b = r.getBoundingClientRect(); return ev.clientY < b.top + b.height / 2; });
+      const ref = before || list.querySelector('.nchk-add');
+      if (row.nextElementSibling !== ref) list.insertBefore(row, ref);
+    }, cancelled => {
+      clearTimeout(hold); row.classList.remove('dragging'); release();
+      if (dragging && !cancelled) onDrop([...row.parentNode.querySelectorAll('.sess-row')].map(r => r.dataset.key));
+    });
+  });
+  handle.addEventListener('click', () => {
+    if (held) return;
+    closeRowMenu();
+    const menu = h('div', { class: 'row-menu', role: 'menu' },
+      onEdit ? h('button', { role: 'menuitem', onclick: () => { menu.remove(); onEdit(); } }, 'Edit') : null,
+      h('button', { role: 'menuitem', class: 'bad', onclick: () => { menu.remove(); onDelete(); } }, 'Delete'));
+    row.append(menu); menu.querySelector('button').focus({ preventScroll: true });
+  });
+  const slide = dx => { row.style.transform = dx < 0 ? `translateX(${dx}px)` : ''; row.classList.toggle('swiping', dx < -80); };
+  row.addEventListener('dragstart', e => e.preventDefault());
+  row.addEventListener('click', e => { if (held && e.target !== handle) { e.preventDefault(); e.stopPropagation(); } }, true);
+  row.addEventListener('pointerdown', e => {
+    if (e.button || e.target.closest('input, .handle, .row-menu') || e.target === document.activeElement) return; // focused text = selecting, not swiping
+    const x = e.clientX, y = e.clientY; let swiping = false, dead = false, dx = 0;
+    held = false;
+    track(ev => {
+      if (dead) return;
+      dx = ev.clientX - x; const dy = ev.clientY - y;
+      if (!swiping) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) dead = true;
+        else if (dx < -10 && Math.abs(dx) > Math.abs(dy)) { swiping = held = true; if (row.contains(document.activeElement)) document.activeElement.blur(); row.classList.add('swipe-on'); }
+        else return;
+      }
+      if (swiping) { getSelection().removeAllRanges(); slide(dx); }
+    }, cancelled => {
+      if (!swiping) return;
+      release(); row.classList.remove('swipe-on');
+      if (!cancelled && dx < -80) onDelete(); else slide(0);
+    });
+  });
+  let acc = 0, idle;
+  row.addEventListener('wheel', e => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    if (Date.now() < wheelLock) { wheelLock = Date.now() + 250; return; }
+    acc = Math.max(0, acc + e.deltaX); slide(-acc); clearTimeout(idle);
+    if (acc > 80) { acc = 0; wheelLock = Date.now() + 250; onDelete(); }
+    else idle = setTimeout(() => { acc = 0; slide(0); }, 200);
+  }, { passive: false });
+}
+
+// Rows that are not plan items cannot be deleted from the database, so "delete" hides them for that day.
+const hiddenKeys = date => { try { return JSON.parse(localStorage.getItem('sess-hidden-' + date) || '[]'); } catch { return []; } };
+const saveHidden = (date, keys) => { try { localStorage.setItem('sess-hidden-' + date, JSON.stringify(keys)); } catch {} };
+async function planRows() { const p = await api('/plan/today'); return { today: p?.today || [], all: [...(p?.today || []), ...(p?.rollovers || [])] }; }
+async function deleteStep(date, x) {
+  if (x.source !== 'plan' || !x.ref_id) {
+    saveHidden(date, [...new Set([...hiddenKeys(date), x.key])]);
+    if (SESS.key === x.key) SESS.key = null;
+    await go(current);
+    return undoToast(`Hidden for today: ${x.title}`, async () => { saveHidden(date, hiddenKeys(date).filter(k => k !== x.key)); await go(current); });
+  }
+  const { all } = await planRows();
+  const row = all.find(i => i.id === x.ref_id);
+  if (!row) return go(current);
+  const same = all.filter(i => i.date === row.date).sort((a, b) => a.idx - b.idx), at = same.findIndex(i => i.id === row.id);
+  await api('/plan/item/' + row.id, { method: 'DELETE' });
+  if (SESS.key === x.key) SESS.key = null;
+  await go(current);
+  undoToast(`Deleted: ${row.label}`, async () => {
+    const n = await api('/plan/item', { method: 'POST', body: { date: row.date, label: row.label, cat: row.cat, after: same[at - 1]?.id ?? null } });
+    if (row.date === date) await api('/plan/reorder', { method: 'PUT', body: { date, ids: same.map(i => i.id === row.id ? n.id : i.id) } });
+    if (row.done_at) await api('/plan/item/' + n.id, { method: 'PUT', body: { done: true } });
+    const key = `plan:${n.id}`; // the restored item has a new id: carry its saved position and timer over
+    try { const o = JSON.parse(localStorage.getItem('sess-order-' + date) || '[]'); localStorage.setItem('sess-order-' + date, JSON.stringify(o.map(k => k === x.key ? key : k))); } catch {}
+    if (SESS.tkey === x.key) SESS.tkey = key;
+    await go(current);
+  });
+}
+// Writes the dragged order into the plan too: today's plan rows trade places among their own slots.
+async function savePlanOrder(date, keys) {
+  const ids = keys.filter(k => k.startsWith('plan:')).map(k => +k.slice(5));
+  const { today } = await planRows();
+  const rows = today.filter(i => i.date === date).sort((a, b) => a.idx - b.idx);
+  const queue = ids.filter(id => rows.some(r => r.id === id));
+  if (queue.length < 2) return;
+  const moved = new Set(queue);
+  await api('/plan/reorder', { method: 'PUT', body: { date, ids: rows.map(r => moved.has(r.id) ? queue.shift() : r.id) } });
+}
 // Where each session stage sends you. Coming back to #session resumes the same step and remaining time.
 const STAGE_LINKS = {
   anki: [['anki', 'Anki']],
@@ -1916,66 +2095,89 @@ const saveOrder = (date, steps) => { try { localStorage.setItem('sess-order-' + 
 const setFocus = on => document.body.classList.toggle('focus-mode', on);
 VIEWS.session = async () => {
   const s = await api('/session/today');
-  clearInterval(SESS.timer); SESS.timer = null; setFocus(false);
-  const checklist = await checklistBlock(!s.steps.length);
-  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', ...checklist);
+  openMissed = s.open_missed; renderNav();
+  const hidden = hiddenKeys(s.date);
   s.steps = sessOrder(s.date, s.steps);
+  const allSteps = s.steps.slice();
+  s.steps = allSteps.filter(x => !hidden.includes(x.key));
+  if (hidden.length) s.total_minutes = s.steps.reduce((a, x) => a + (x.minutes || 0), 0);
+  const checklist = await checklistBlock(!s.steps.length);
+  if (!s.steps.length) { SESS.paint = null; SESS.key = null; }
+  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', ...checklist);
   if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
   if (SESS.key) { const k = s.steps.findIndex(x => x.key === SESS.key); if (k >= 0) SESS.i = k; }
-  SESS.i = Math.min(SESS.i, s.steps.length - 1);
+  SESS.i = Math.max(0, Math.min(SESS.i, s.steps.length - 1));
   const wrap = h('div', {});
+  const persistOrder = () => saveOrder(s.date, [...s.steps, ...allSteps.filter(x => !s.steps.includes(x))]);
   const R = 54, C = 2 * Math.PI * R;
   const finish = async (st, ev) => {
     if (st.source === 'plan' && st.ref_id) await api('/plan/item/' + st.ref_id, { method: 'PUT', body: { done: true } });
     if (st.source === 'mission' && st.ref_id) await api('/mission/task/' + st.ref_id, { method: 'PUT', body: { done: true } });
-    if (SESS.started && st.key === SESS.key && st.source !== 'break') await api('/sessions', { method: 'POST', body: { started_at: SESS.started, ended_at: new Date().toISOString(), kind: 'focus', planned_minutes: st.minutes, interruptions: 0, completed: true, task: st.title } }).catch(() => {});
-    if (st.key === SESS.key) SESS.started = null;
+    if (SESS.started && st.key === SESS.tkey && st.source !== 'break') await api('/sessions', { method: 'POST', body: { started_at: SESS.started, ended_at: new Date().toISOString(), kind: 'focus', planned_minutes: st.minutes, interruptions: 0, completed: true, task: st.title } }).catch(() => {});
+    if (st.key === SESS.tkey) clearTimer();
     st.done = true;
     const r = ev?.target?.getBoundingClientRect?.(); confetti(r ? r.left + r.width / 2 : innerWidth / 2, r ? r.top : innerHeight / 2);
   };
   const render = () => {
-    clearInterval(SESS.timer); SESS.timer = null; setFocus(false);
     const st = s.steps[SESS.i];
-    if (SESS.key !== st.key) { SESS.key = st.key; SESS.left = st.minutes * 60; SESS.total = st.minutes * 60; SESS.over = false; }
-    SESS.total ||= st.minutes * 60;
-    const arc = h('circle', { cx: 60, cy: 60, r: R, class: 'ring-fg' });
+    SESS.key = st.key;
+    const mine = () => SESS.tkey === st.key;
+    const total = () => mine() ? SESS.total : SESS.draft[st.key] ?? st.minutes * 60;
+    setFocus(mine() && !!SESS.endsAt);
     const ring = h('div', { class: 'ring' });
     ring.innerHTML = `<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="${R}" class="ring-bg"/></svg>`;
     const svg = ring.firstChild; const fg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
     Object.entries({ cx: 60, cy: 60, r: R, class: 'ring-fg' }).forEach(([k, v]) => fg.setAttribute(k, v)); svg.append(fg);
-    const clock = h('div', { class: 'ring-clock', 'data-testid': 'session-clock' }, fmtClock(SESS.left)); ring.append(clock);
-    const paint = () => { const f = Math.min(1, 1 - SESS.left / SESS.total); fg.style.strokeDasharray = C; fg.style.strokeDashoffset = C * (1 - f); clock.textContent = fmtClock(SESS.left); };
-    paint();
-    const mins = h('input', { type: 'number', min: 1, max: 240, value: Math.round(SESS.total / 60), class: 'mins', 'aria-label': 'Minutes', 'data-testid': 'session-minutes',
-      onchange: e => { const m = Math.max(1, +e.target.value || 1); SESS.total = SESS.left = m * 60; SESS.over = false; paint(); choices.hidden = true; } });
-    const choices = h('div', { class: 'row choices', hidden: !SESS.over, 'data-testid': 'session-choices' },
+    const clock = h('div', { class: 'ring-clock', 'data-testid': 'session-clock' }); ring.append(clock);
+    const paint = () => {
+      const t = total(), left = mine() ? sessLeft() : t;
+      fg.style.strokeDasharray = C; fg.style.strokeDashoffset = C * (1 - Math.min(1, 1 - left / t)); clock.textContent = fmtClock(left);
+      startBtn.textContent = mine() && SESS.endsAt ? 'Pause' : mine() && left > 0 && left < t ? 'Resume' : 'Start';
+      choices.hidden = !(mine() && SESS.over);
+    };
+    const mins = h('input', { type: 'number', min: 1, max: 240, value: Math.round(total() / 60), class: 'mins', 'aria-label': 'Minutes', 'data-testid': 'session-minutes',
+      onchange: e => { const sec = Math.max(1, +e.target.value || 1) * 60; SESS.draft[st.key] = sec;
+        if (mine()) { SESS.total = sec; SESS.over = false; if (SESS.endsAt) SESS.endsAt = Date.now() + sec * 1000; else SESS.pausedLeft = sec; } paint(); } });
+    const choices = h('div', { class: 'row choices', 'data-testid': 'session-choices' },
       h('button', { class: 'primary', onclick: async e => { try { await finish(st, e); next(); } catch (er) { fail(er); } } }, '✓ Finished'),
-      h('button', { onclick: () => { SESS.over = false; SESS.total = SESS.left = Math.max(1, +mins.value || 5) * 60; render(); startBtn.click(); } }, 'Keep working'),
-      h('button', { 'data-testid': 'session-later', onclick: () => { const [x] = s.steps.splice(SESS.i, 1); s.steps.push(x); saveOrder(s.date, s.steps); SESS.key = null; render(); toast('Moved to the bottom'); } }, 'Move on, come back later'));
+      h('button', { onclick: () => { startTimer(st, Math.max(1, +mins.value || 5) * 60); render(); } }, 'Keep working'),
+      h('button', { 'data-testid': 'session-later', onclick: () => { if (mine()) clearTimer(); const [x] = s.steps.splice(SESS.i, 1); s.steps.push(x); persistOrder(); SESS.key = null; render(); toast('Moved to the bottom'); } }, 'Move on, come back later'));
     const startBtn = h('button', { class: 'primary big-btn', 'data-testid': 'session-start', onclick: () => {
-      if (SESS.timer) { clearInterval(SESS.timer); SESS.timer = null; startBtn.textContent = 'Resume'; setFocus(false); return; }
-      if (SESS.left <= 0) SESS.left = SESS.total;
-      SESS.started ||= new Date().toISOString(); choices.hidden = true; setFocus(true);
-      SESS.timer = setInterval(() => { SESS.left--; paint(); if (SESS.left <= 0) { clearInterval(SESS.timer); SESS.timer = null; SESS.over = true; setFocus(false); startBtn.textContent = 'Start'; choices.hidden = false; speak('Time. Finished, keep going, or move on?'); } }, 1000);
-      startBtn.textContent = 'Pause';
-    } }, SESS.left < SESS.total && SESS.left > 0 ? 'Resume' : 'Start');
+      if (mine() && SESS.endsAt) { SESS.pausedLeft = sessLeft(); SESS.endsAt = null; setFocus(false); }
+      else { startTimer(st, total(), mine() && !SESS.over && SESS.pausedLeft > 0 ? SESS.pausedLeft : total()); setFocus(true); }
+      paint();
+    } });
+    paint();
+    SESS.paint = () => { if (clock.isConnected) paint(); };
     const next = () => { const k = s.steps.findIndex((x, j) => j > SESS.i && !x.done); SESS.i = k >= 0 ? k : Math.max(0, s.steps.findIndex(x => !x.done)); render(); };
     const links = (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]);
     const doneCount = s.steps.filter(x => x.done).length;
-    let drag = null;
     const list = h('div', { class: 'sess-list', 'data-testid': 'session-list' }, s.steps.map((x, k) => {
-      const row = h('div', { class: 'sess-row' + (k === SESS.i ? ' active' : '') + (x.done ? ' done' : ''), draggable: 'true',
-        ondragstart: () => { drag = k; row.classList.add('dragging'); }, ondragend: () => row.classList.remove('dragging'),
-        ondragover: e => e.preventDefault(),
-        ondrop: e => { e.preventDefault(); if (drag == null || drag === k) return; const cur = s.steps[SESS.i]; const [m] = s.steps.splice(drag, 1); s.steps.splice(k, 0, m); SESS.i = s.steps.indexOf(cur); saveOrder(s.date, s.steps); render(); } },
+      const isPlan = x.source === 'plan' && x.ref_id;
+      const rename = async label => {
+        const t = label.trim(); if (!t || t === x.title) return false;
+        try { await api('/plan/item/' + x.ref_id, { method: 'PUT', body: { label: t } }); x.title = t; if (SESS.tkey === x.key) SESS.title = t; return true; } catch (er) { fail(er); return false; }
+      };
+      const text = isPlan && !x.done ? h('span', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'sess-edit',
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); addBelow(x); } else if (e.key === 'Escape') { e.target.textContent = x.title; e.target.blur(); } },
+        onblur: async e => { const t = e.target.textContent.trim(); if (!t) { e.target.textContent = x.title; return; } await rename(t); } }, x.title)
+        : h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title);
+      const del = () => { persistOrder(); deleteStep(s.date, x).catch(fail); };
+      const edit = !isPlan ? null : async () => {
+        if (!x.done) { text.focus(); const r = document.createRange(); r.selectNodeContents(text); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r); return; }
+        const t = prompt('Rename item', x.title); if (t != null && await rename(t)) go(current);
+      };
+      const handle = h('button', { class: 'handle', title: 'Hold and drag to reorder, click for options', 'aria-label': `Options for ${x.title}` }, '☰');
+      const row = h('div', { class: 'sess-row' + (k === SESS.i ? ' active' : '') + (x.done ? ' done' : ''), 'data-key': x.key },
         h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
-        h('div', {}, x.source === 'plan' && x.ref_id && !x.done ? h('span', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'sess-edit',
-          onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); addBelow(x); } else if (e.key === 'Escape') { e.target.textContent = x.title; e.target.blur(); } },
-          onblur: async e => { const t = e.target.textContent.trim(); if (!t) { e.target.textContent = x.title; return; } if (t === x.title) return; try { await api('/plan/item/' + x.ref_id, { method: 'PUT', body: { label: t } }); x.title = t; } catch (er) { fail(er); } } }, x.title)
-          : h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title), x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
+        h('div', {}, text, x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
         h('span', { class: 'muted' }, `${x.minutes}m`),
-        x.source === 'plan' && x.ref_id ? h('button', { class: 'nchk-del', title: 'Remove', 'aria-label': `Remove ${x.title}`, onclick: async () => { try { await api('/plan/item/' + x.ref_id, { method: 'DELETE' }); go(current); } catch (er) { fail(er); } } }, '×') : null,
-        h('span', { class: 'handle', title: 'Drag to reorder', 'aria-hidden': 'true' }, '☰'));
+        handle);
+      rowGestures(row, handle, { onDelete: del, onEdit: edit, onDrop: keys => {
+        const viewed = s.steps[SESS.i];
+        s.steps.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key)); SESS.i = s.steps.indexOf(viewed); persistOrder(); render();
+        savePlanOrder(s.date, keys).catch(fail);
+      } });
       return row;
     }), h('input', { class: 'nchk-add', 'data-testid': 'sess-add', placeholder: '+ Add item (Enter to save)',
       onkeydown: async e => { if (e.key !== 'Enter' || !e.target.value.trim()) return; const label = e.target.value.trim(); e.target.disabled = true; try { await api('/plan/item', { method: 'POST', body: { date: s.date, label } }); SESS.addFocus = true; go(current); } catch (er) { e.target.disabled = false; fail(er); } } }));
@@ -1994,8 +2196,9 @@ VIEWS.session = async () => {
           choices,
           links.length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted small' }, 'Open:'), ...links.map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
           st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 3, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved; paste into your notes.)' }) : null)),
-      h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`, info('mission')),
-        h('button', { class: 'ghost', onclick: async () => { await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list));
+      h('div', { class: 'card focus-keep' }, h('div', { class: 'row between' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`, info('mission')),
+        h('button', { class: 'ghost', onclick: async () => { saveHidden(s.date, hiddenKeys(s.date).filter(k => !k.startsWith('task:'))); await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list));
+    updateMini();
   };
   render();
   if (SESS.addFocus) { SESS.addFocus = false; setTimeout(() => document.querySelector('[data-testid=sess-add]')?.focus(), 50); }

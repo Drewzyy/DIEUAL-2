@@ -9,7 +9,7 @@ const MAX_OPS = 200;
 
 export function planSnapshot(db, from, days = 70) {
   const to = new Date(Date.parse(from + 'T00:00:00Z') + days * 864e5).toISOString().slice(0, 10);
-  const items = db.prepare(`SELECT id,date,label,cat,done_at FROM plan_item WHERE status='active' AND date>=? AND date<=? ORDER BY date,idx`).all(from, to);
+  const items = db.prepare(`SELECT id,date,label,cat,done_at FROM plan_item WHERE status!='dropped' AND date>=? AND date<=? ORDER BY date,idx`).all(from, to);
   const dayRows = db.prepare('SELECT date,type,phase,note FROM plan_day WHERE date>=? AND date<=? ORDER BY date').all(from, to);
   const byDay = new Map(dayRows.map(d => [d.date, { ...d, items: [] }]));
   for (const it of items) {
@@ -39,7 +39,7 @@ export function parseOps(text) {
 // Keep only ops that are safe to apply; describe each in plain words.
 export function validateOps(db, ops, today) {
   const ok = [], rejected = [];
-  const get = db.prepare("SELECT id,date,label,done_at FROM plan_item WHERE id=? AND status='active'");
+  const get = db.prepare("SELECT id,date,label,done_at FROM plan_item WHERE id=? AND status!='dropped'");
   for (const o of ops.slice(0, MAX_OPS)) {
     const why = r => rejected.push({ op: o, reason: r });
     if (!o || typeof o !== 'object') { why('not an object'); continue; }

@@ -27,7 +27,7 @@ const base = `http://127.0.0.1:${app.server.address().port}`;
 const browser = await chromium.launch();
 const errors = [];
 let passed = 0;
-const NAV_RENAMED = { 'Question Lab': 'Question Analytics', 'Missed Questions': 'Question Analytics', 'Question Review': 'Question Analytics', 'Strategies': 'Strats' };
+const NAV_RENAMED = { 'Question Lab': 'Past problems', 'Missed Questions': 'Past problems', 'Question Review': 'Past problems', 'Strategies': 'Strategy', "Today's Session": 'Today' };
 async function nav(pg, label) {
   label = NAV_RENAMED[label] || label;
   const link = pg.locator('nav a', { hasText: label }).first();
@@ -61,6 +61,9 @@ try {
   });
 
   await step("today's session shows ordered steps", async () => {
+    await page.waitForSelector('[data-testid=session-step]'); // no hash opens Today
+    assert.equal(await page.evaluate(() => location.hash), '#session');
+    await nav(page, 'Dashboard');
     await page.click('[data-testid=start-session]');
     await page.waitForSelector('[data-testid=session-step]');
     const sess = await papi('GET', '/session/today');
@@ -84,7 +87,7 @@ try {
     await page.click('[data-testid=session-start]');
     if (!(await page.evaluate(() => document.body.classList.contains('focus-mode')))) throw new Error('focus mode did not start');
     await page.screenshot({ path: `${shots}/01c-session-focus.png` });
-    await page.evaluate(() => { SESS.left = 1; });
+    await page.evaluate(() => { SESS.endsAt = Date.now() + 500; });
     await page.waitForSelector('[data-testid=session-choices]:not([hidden])', { timeout: 5000 });
     if (await page.evaluate(() => document.body.classList.contains('focus-mode'))) throw new Error('focus mode did not clear at time up');
     const title = (await page.locator('[data-testid=session-step] h2').innerText()).replace('✓ ', '');
@@ -556,6 +559,114 @@ try {
     assert.equal((await app.discordTick(new Date(t.getTime() + 120000))).skipped, 'off');
     assert.ok(!fs.existsSync(path.join(dataDir, 'discord.secret.json')));
     await papi('PUT', '/notifications/settings', { enabled: false });
+  });
+
+  await step('Today list: hold-drag reorder, handle menu delete with undo, swipe and wheel delete, timer survives edits and page changes', async () => {
+    const date = (await papi('GET', '/session/today')).date;
+    for (const label of ['Gesture alpha', 'Gesture bravo', 'Gesture charlie']) await papi('POST', '/plan/item', { date, label, cat: 'read' });
+    await page.goto(base + '/#session'); await page.reload(); await page.waitForSelector('[data-testid=session-list]');
+    const rows = () => page.locator('[data-testid=session-list] .sess-row');
+    const row = name => rows().filter({ hasText: name });
+    const titles = async () => (await rows().locator('.nchk-txt, .linkish').allInnerTexts()).filter(t => t.startsWith('Gesture'));
+    const planLabels = async () => (await papi('GET', '/plan/today')).today.map(i => i.label).filter(l => l.startsWith('Gesture'));
+    const until = async (fn, want) => { for (let i = 0; i < 50 && JSON.stringify(await fn()) !== JSON.stringify(want); i++) await page.waitForTimeout(100); assert.deepEqual(await fn(), want); };
+    await until(titles, ['Gesture alpha', 'Gesture bravo', 'Gesture charlie']);
+    const drag = async () => {
+      await row('Gesture charlie').scrollIntoViewIfNeeded();
+      const from = await row('Gesture charlie').locator('.handle').boundingBox(), to = await row('Gesture alpha').boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2); await page.mouse.down(); await page.waitForTimeout(400);
+      await page.mouse.move(from.x, to.y + 5, { steps: 8 }); await page.mouse.up();
+    };
+    await drag();
+    await until(titles, ['Gesture charlie', 'Gesture alpha', 'Gesture bravo']);
+    await until(planLabels, ['Gesture charlie', 'Gesture alpha', 'Gesture bravo']);
+    assert.equal(await page.locator('.row-menu').count(), 0, 'a drag must not open the menu');
+    // timer: keeps running while the list is edited and while on another page
+    await row('Gesture alpha').locator('.nchk-txt').waitFor();
+    await rows().first().locator('.linkish, input').first().scrollIntoViewIfNeeded();
+    await page.click('[data-testid=session-start]');
+    const timed = await page.evaluate(() => ({ key: SESS.tkey, endsAt: SESS.endsAt }));
+    await page.fill('[data-testid=sess-add]', 'Gesture delta'); await page.press('[data-testid=sess-add]', 'Enter');
+    await row('Gesture delta').waitFor();
+    assert.deepEqual(await page.evaluate(() => ({ key: SESS.tkey, endsAt: SESS.endsAt })), timed, 'adding an item changed the timer');
+    await page.waitForSelector('[data-testid=session-start]:text-is("Pause")');
+    await page.screenshot({ path: `${shots}/01e-today-timing.png`, fullPage: true });
+    await page.click('nav a:has-text("Calendar")'); // a real click: the focus overlay must not block it
+    await page.waitForSelector('[data-testid=mini-timer]:visible');
+    const before = await page.locator('.mini-time').innerText(); await page.waitForTimeout(1300);
+    assert.notEqual(await page.locator('.mini-time').innerText(), before);
+    await page.click('#mini-open'); await page.waitForSelector('[data-testid=session-start]:text-is("Pause")');
+    assert.equal(await page.locator('[data-testid=mini-timer]').isVisible(), false);
+    // handle click opens the menu; delete and undo keep position and category
+    await row('Gesture alpha').locator('.handle').click();
+    await page.screenshot({ path: `${shots}/01h-today-menu.png` });
+    await page.click('.row-menu button:text-is("Delete")');
+    await until(titles, ['Gesture charlie', 'Gesture bravo', 'Gesture delta']);
+    await page.click('[data-testid=undo-toast] button');
+    await until(titles, ['Gesture charlie', 'Gesture alpha', 'Gesture bravo', 'Gesture delta']);
+    assert.equal((await papi('GET', '/plan/today')).today.find(i => i.label === 'Gesture alpha').cat, 'read');
+    await row('Gesture alpha').locator('.handle').click();
+    await page.click('.row-menu button:text-is("Edit")');
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Gesture alpha');
+    await page.keyboard.press('Escape');
+    // swipe left deletes
+    await row('Gesture bravo').scrollIntoViewIfNeeded();
+    const b = await row('Gesture bravo').locator('.nchk-txt').boundingBox();
+    await page.mouse.move(b.x + b.width - 5, b.y + b.height / 2); await page.mouse.down(); await page.mouse.move(b.x + b.width - 140, b.y + b.height / 2, { steps: 8 }); await page.mouse.up();
+    await until(titles, ['Gesture charlie', 'Gesture alpha', 'Gesture delta']);
+    // trackpad: horizontal wheel deletes one row, and leftover momentum deletes no more
+    await row('Gesture delta').scrollIntoViewIfNeeded(); await row('Gesture delta').hover();
+    for (let i = 0; i < 8; i++) await page.mouse.wheel(40, 0);
+    await until(titles, ['Gesture charlie', 'Gesture alpha']);
+    await page.waitForTimeout(500); assert.deepEqual(await titles(), ['Gesture charlie', 'Gesture alpha']);
+    // a row that is not a plan item is hidden for today only
+    const mission = rows().filter({ has: page.locator('.why:has-text("Why:")') }).first();
+    const name = await mission.locator('.linkish').innerText(), count = await rows().count();
+    await mission.locator('.handle').click();
+    assert.equal(await page.locator('.row-menu button:text-is("Edit")').count(), 0);
+    await page.click('.row-menu button:text-is("Delete")');
+    await until(() => rows().count(), count - 1);
+    assert.ok((await page.evaluate(d => localStorage.getItem('sess-hidden-' + d), date)).includes('task:'), name);
+    await page.click('[data-testid=undo-toast] button');
+    await until(() => rows().count(), count);
+    await page.click('#main [data-testid=session-start]'); // pause
+    await page.screenshot({ path: `${shots}/01f-today.png`, fullPage: true });
+    await page.evaluate(() => document.querySelector('#mini-stop').click());
+  });
+
+  await step('score privacy: the eye hides entered and shown scores and survives reload', async () => {
+    await page.goto(base + '/#exams'); await page.waitForSelector('#e-total');
+    await page.fill('#e-cp', '127');
+    await page.locator('button.eye').first().click();
+    assert.equal(await page.getAttribute('#e-total', 'type'), 'password');
+    assert.equal(await page.inputValue('#e-cp'), '127', 'toggling must not wipe the form');
+    assert.ok((await page.locator('main table').innerText()).includes('•••'));
+    await page.reload(); await page.waitForSelector('#e-total');
+    assert.equal(await page.getAttribute('#e-total', 'type'), 'password');
+    await page.goto(base + '/#dashboard'); await page.waitForSelector('text=Latest full-length');
+    assert.match(await page.locator('.card:has(h2:has-text("Latest full-length")) .stat').innerText(), /•••/);
+    await page.locator('button.eye[aria-label="Show scores"]').first().click();
+    assert.match(await page.locator('.card:has(h2:has-text("Latest full-length")) .stat').innerText(), /\d{3}/);
+  });
+
+  await step('tutor: batch plan card lists each change, reports skips, follow-up style is sent once', async () => {
+    const today = (await papi('GET', '/plan/today')).today, item = today.find(i => !i.done_at);
+    const sent = [];
+    await page.route('**/api/tutor', route => { sent.push(route.request().postDataJSON().context);
+      const action = { id: '0123456789abcdef', tool: 'edit_plan', kind: 'write', label: 'Change many plan items', args: { ops: [{ op: 'add', date: '2026-12-26', label: 'Extra passage' }, { op: 'remove', id: item.id }] } };
+      route.fulfill({ contentType: 'text/event-stream', body: `event: text\ndata: "Here you go."\n\nevent: action\ndata: ${JSON.stringify(action)}\n\nevent: done\ndata: {"model":"stub"}\n\n` }); });
+    await page.route('**/api/tutor/action/*/confirm', route => route.fulfill({ json: { tool: 'edit_plan', result: { applied: 1, skipped: 1, skipped_why: ['bad or past date'] } } }));
+    await page.goto(base + '/#tutor'); await page.waitForSelector('#tutorFab'); await page.click('#tutorFab');
+    await page.fill('#tq', 'change my plan'); await page.press('#tq', 'Enter');
+    await page.waitForSelector(`.plan-ops li:text-is('Remove "${item.label}"')`);
+    assert.match(await page.locator('.plan-ops li').first().innerText(), /^Add "Extra passage" on \w{3},? Dec 26$/);
+    await page.click('.follow-ups button:text-is("Simpler")'); await page.waitForFunction(() => document.querySelectorAll('.follow-ups').length === 2);
+    await page.fill('#tq', 'thanks'); await page.press('#tq', 'Enter'); await page.waitForFunction(() => document.querySelectorAll('.follow-ups').length === 3);
+    assert.deepEqual(sent.map(c => [c.surface, c.style]), [['app', undefined], ['app', 'simpler'], ['app', undefined]]);
+    await page.locator('.action-card button:text-is("Apply")').first().click();
+    await page.waitForSelector('.action-card:has-text("Applied 1 change, skipped 1: bad or past date")');
+    await page.screenshot({ path: `${shots}/01g-tutor-plan.png` });
+    await page.unroute('**/api/tutor'); await page.unroute('**/api/tutor/action/*/confirm');
   });
 
   await step('mobile layout has no horizontal scroll', async () => {

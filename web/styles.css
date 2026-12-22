@@ -202,6 +202,7 @@ details summary { cursor: pointer; }
 /* Today's session: ring timer + focus mode */
 .focus-card { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
 .focus-body { flex: 1; min-width: 240px; }
+.focus-card + .card { margin-top: 16px; }
 .focus-body h2 { margin: 2px 0 6px; font-size: 1.5rem; }
 .focus-body .script { font-size: 1.02rem; line-height: 1.5; margin: 0 0 12px; }
 .small { font-size: .85rem; }
@@ -216,19 +217,36 @@ details summary { cursor: pointer; }
 .sess-list { display: flex; flex-direction: column; }
 .sess-row { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 10px 12px; border-bottom: 1px solid var(--line, #8882); transition: background .15s; }
 .sess-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); border-radius: 10px; }
+.sess-row > div:not(.row-menu) { flex: 1; min-width: 0; }
 .sess-row > .muted { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
-.sess-row .handle { flex: none; opacity: .35; cursor: grab; font-size: 13px; }
+.sess-row .handle { flex: none; opacity: .35; cursor: grab; font-size: 13px; background: none; border: 0; color: inherit; touch-action: none; -webkit-touch-callout: none; padding: 6px 8px; }
 .sess-row:hover .handle { opacity: .7; }
 .sess-row:last-child { border-bottom: 0; }
 .sess-row .linkish { flex: 1; min-width: 0; text-align: left; font-size: 14px; line-height: 1.35; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; font: inherit; }
 .sess-row.active { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 10px; }
 .sess-row.active .linkish { font-weight: 600; }
 .sess-row.done .linkish { text-decoration: line-through; opacity: .55; }
-.sess-row.dragging { opacity: .4; }
+.sess-row.dragging { opacity: .6; background: color-mix(in srgb, var(--accent) 18%, transparent); cursor: grabbing; }
+.sess-row { position: relative; touch-action: pan-y; }
+.sess-row.swipe-on { user-select: none; }
+.sess-row.swiping { background: color-mix(in srgb, var(--bad) 22%, transparent); }
+.row-menu { position: absolute; right: 6px; top: 80%; z-index: 5; display: flex; flex-direction: column; min-width: 130px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px #0004; }
+.row-menu button { border: 0; background: none; text-align: left; }
+.undo-toast { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 70; display: flex; gap: 12px; align-items: center; max-width: min(460px, 92vw); background: var(--text); color: var(--bg); padding: 8px 10px 8px 16px; border-radius: 10px; font-size: 13px; }
+.undo-toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-timer { display: flex; align-items: center; gap: 4px; margin: 0 4px; padding: 8px 8px 8px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--accent); }
+.mini-timer a { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 8px; color: inherit; text-decoration: none; font-size: 12.5px; }
+.mini-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-time { flex: none; font-variant-numeric: tabular-nums; }
+.mini-timer button { border: 0; background: none; padding: 0 4px; }
+button.eye { border: 0; background: none; padding: 0 6px; font-size: 14px; }
+body.hide-scores .score-chart svg .y-val { visibility: hidden; }
+.follow-ups { gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.follow-ups button { font-size: 11px; padding: 2px 8px; }
 .handle { cursor: grab; opacity: .5; padding: 0 4px; user-select: none; }
 .handle:hover { opacity: 1; }
-body.focus-mode::before { content: ''; position: fixed; inset: 0; z-index: 50; backdrop-filter: blur(6px); background: color-mix(in srgb, var(--bg, #000) 55%, transparent); transition: opacity .3s; }
-body.focus-mode .focus-keep { position: relative; z-index: 51; box-shadow: 0 10px 40px #0004; }
+body.focus-mode::before { content: ''; position: fixed; inset: 0; z-index: 20; pointer-events: none; background: color-mix(in srgb, var(--bg, #000) 45%, transparent); transition: opacity .3s; }
+body.focus-mode .focus-keep { position: relative; z-index: 21; box-shadow: 0 10px 40px #0004; }
 body.focus-mode .focus-keep .script, body.focus-mode .focus-keep [data-testid=session-links] { opacity: .75; }
 .confetti { position: fixed; width: 7px; height: 11px; border-radius: 2px; z-index: 100; pointer-events: none; animation: confetti 1.05s cubic-bezier(.2,.7,.4,1) forwards; }
 @keyframes confetti { to { transform: translate(var(--dx), calc(var(--dy) + 140px)) rotate(var(--r)); opacity: 0; } }

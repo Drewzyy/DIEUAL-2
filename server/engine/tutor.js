@@ -6,6 +6,7 @@ import { resourceLine } from './arsenal.js';
 import { TOOLS, TOOL_PROMPT, catalogText, parseAction, vet, runRead, propose, clip } from './tutor-tools.js';
 import { MODELS, runClaude as defaultRunClaude, normalizeImages } from './claude.js';
 import { resolveConcept, pickMethod, recordMethodUse, METHOD_PROMPT } from './methods.js';
+import { isApp, styleOf, isPlanIntent, appSystem, planRules, planContext, standingFacts } from './tutor-app.js';
 
 export { MODELS };
 
@@ -35,16 +36,23 @@ Do not reproduce copyrighted question-bank text. Be direct, no filler.`;
 // conversation (never trusted from the client) and handed to the model as a short, constant protocol.
 export const TEACH_RE = /\b(teach me|why (was|am|were) i wrong|why did i (get|miss|choose|pick|answer)|where did i go wrong|help me understand why i)\b/i;
 const GIVE_UP_RE = /\b(just tell me|show me the answer|tell me the answer|i give up|give me the answer|reveal the answer|skip the hints?)\b/i;
+// The app explains "teach me X" straight away; only why-was-I-wrong requests keep the ladder there.
+const WHY_RE = /\b(why (was|am|were) i wrong|why i (was wrong|got (it|this) wrong|missed)|why did i (get|miss|choose|pick|answer)|where did i go wrong|help me understand why i)\b/i;
 export const MAX_HINTS = 2;
 export function teachingPlan(question, history = [], ctx = {}) {
   const q = String(question || '');
-  const starts = TEACH_RE.test(q);
+  const app = isApp(ctx), opens = app ? WHY_RE : TEACH_RE;
+  if (app && (styleOf(ctx) || isPlanIntent(q, history))) return null;
+  const starts = opens.test(q);
+  if (app && !starts && TEACH_RE.test(q)) return null;
   let ladder = [];
   if (!starts) {
     const h = history.filter(m => m && typeof m.content === 'string');
-    let at = -1; h.forEach((m, i) => { if (m.role !== 'assistant' && TEACH_RE.test(m.content)) at = i; });
+    let at = -1; h.forEach((m, i) => { if (m.role !== 'assistant' && opens.test(m.content)) at = i; });
     if (at < 0) return null; // not a teaching conversation
     ladder = h.slice(at);
+    // In the app a later "teach me" or plan request ends the ladder.
+    if (app && ladder.slice(1).some(m => m.role !== 'assistant' && ((TEACH_RE.test(m.content) && !opens.test(m.content)) || isPlanIntent(m.content)))) return null;
   }
   const tutorTurns = ladder.filter(m => m.role === 'assistant').length;
   const giveUp = GIVE_UP_RE.test(q);
@@ -64,7 +72,7 @@ export function teachingPrompt(plan) {
   return `TEACHING PROTOCOL (Socratic). ${STAGE_TEXT[plan.stage]}${plan.needConfidence ? ' Also ask how confident they are, 1 (guess) to 4 (certain), before anything is revealed.' : ''} Follow only this stage this turn.`;
 }
 
-export function buildContext(db, vaultDir, question, ctx = {}, { maxNotes = 4, noteChars = 3500 } = {}) {
+export function buildContext(db, vaultDir, question, ctx = {}, { maxNotes = 4, noteChars = 3500, planIntent = false } = {}) {
   const hits = searchVault(db, [question, ctx.concept_name, ctx.topic].filter(Boolean).join(' '), maxNotes);
   const notes = hits.map(h => {
     let body = ''; try { body = readNote(vaultDir, h.path).replace(/^---[\s\S]*?---/, '').slice(0, noteChars); } catch {}
@@ -77,10 +85,11 @@ export function buildContext(db, vaultDir, question, ctx = {}, { maxNotes = 4, n
   const learner = [`Exam date: ${p.exam_date || 'unset'}; target ${p.target_score || 'unset'}`,
     weak.length ? `Weakest concepts by record: ${weak.join('; ')}` : 'Not enough attempt data for weaknesses yet',
     pats.length ? `Frequent error types: ${pats.join(', ')}` : '',
-    (r => r ? `Your resources (recommend practice from these first): ${r}` : '')(resourceLine(db))].filter(Boolean).join('\n');
+    (r => r ? `Your resources (recommend practice from these first): ${r}` : '')(resourceLine(db)),
+    isApp(ctx) ? standingFacts(db, { withPlan: !planIntent }) : ''].filter(Boolean).join('\n');
   const screen = ctx.screen ? `Student is on screen: ${ctx.screen}${ctx.detail ? ` (${ctx.detail})` : ''}` : '';
   const contextText = [
-    `<learner>\n${learner}\n</learner>`, screen && `<screen>${screen}</screen>`,
+    `<learner>\n${learner}\n</learner>`, planIntent && planContext(db), screen && `<screen>${screen}</screen>`,
     ctx.question && `<student_question_context>${String(ctx.question).slice(0, 12000)}</student_question_context>`,
     notes.length ? `<vault_notes>\n${notes.map(n => `## [[${n.title}]] (${n.verification})\n${n.body}`).join('\n\n')}\n</vault_notes>` : '<vault_notes>none matched</vault_notes>',
   ].filter(Boolean).join('\n\n');
@@ -98,16 +107,22 @@ const offlineReason = e => e.code === 'not_installed'
 const storedCtx = ({ question, passage, figures, highlights, explanation, choices, images, ...rest }) => rest;
 
 export const MAX_TOOL_STEPS = 4;
+const PLAN_READS = new Set(['plan_range', 'plan_today', 'today_session', 'anki_chapters']);
 export async function askTutor({ db, vaultDir, question, ctx = {}, history = [], onText, onAction, runClaude = defaultRunClaude, signal, toolEnv = null, images = [] }) {
   images = normalizeImages(images);
   const plan = teachingPlan(question, history, ctx);
   // Teaching turns stay small: at most one short note, and never the 'deep' tier unless the student asked for depth.
-  const routed = routeModel(question, ctx), tier = plan && routed === 'deep' && ctx.depth !== 'deep' ? 'standard' : routed, model = MODELS[tier];
-  const { contextText, citations } = buildContext(db, vaultDir, question, ctx, plan && plan.stage !== 'final' ? { maxNotes: 1, noteChars: 1500 } : plan ? { maxNotes: 2, noteChars: 2000 } : {});
+  // App plan requests (move/add/delete items...) need the dated schedule with ids and the stronger model.
+  const app = isApp(ctx), style = app ? styleOf(ctx) : null, planIntent = app && !style && isPlanIntent(question, history);
+  const routed = routeModel(question, ctx), tier = planIntent ? 'deep' : plan && routed === 'deep' && ctx.depth !== 'deep' ? 'standard' : routed, model = MODELS[tier];
+  const limits = plan && plan.stage !== 'final' ? { maxNotes: 1, noteChars: 1500 } : app ? { maxNotes: 2, noteChars: 1500 } : plan ? { maxNotes: 2, noteChars: 2000 } : {};
+  const { contextText, citations } = buildContext(db, vaultDir, question, ctx, { ...limits, planIntent });
   // Learning-method experiment: the final teaching turn on a known concept uses one method, chosen in rotation and recorded after a real answer.
   const methodConcept = plan?.stage === 'final' ? resolveConcept(db, ctx) : null, method = methodConcept ? pickMethod(db, methodConcept) : null;
-  const baseSystem = plan ? `${SYSTEM}\n\n${teachingPrompt(plan)}${method ? `\nMETHOD for the explanation in this turn: ${METHOD_PROMPT[method]}` : ''}`  : SYSTEM;
-  const system = toolEnv ? `${baseSystem}\n\n${TOOL_PROMPT}${catalogText()}${plan ? '\nThis is a teaching turn: read tools only.' : ''}` : baseSystem;
+  const teaching = plan ? `${teachingPrompt(plan)}${method ? `\nMETHOD for the explanation in this turn: ${METHOD_PROMPT[method]}` : ''}` : null;
+  const baseSystem = app ? appSystem({ planIntent, teaching, style: style || (ctx.depth === 'deep' ? 'deeper' : null) }) : teaching ? `${SYSTEM}\n\n${teaching}` : SYSTEM;
+  const toolSystem = toolEnv ? `${baseSystem}\n\n${TOOL_PROMPT}${catalogText()}${plan ? '\nThis is a teaching turn: read tools only.' : ''}` : baseSystem;
+  const system = planIntent ? `${toolSystem}\n\n${planRules()}` : toolSystem; // after the tool list, so it wins over "read plan_range first"
   const conversation = ctx.conversation || 'default';
   const past = history.slice(-10).map(m => `<${m.role === 'assistant' ? 'tutor' : 'student'}>${String(m.content).slice(0, 6000)}</${m.role === 'assistant' ? 'tutor' : 'student'}>`).join('\n');
   const promptFor = (n, note = '') => `${contextText}\n\n${n ? `<attachments>${n} figure image${n > 1 ? 's are' : ' is'} attached to this message. They are the figures from the student's page: look at them and use them.</attachments>\n\n` : ''}${note}${past ? `<conversation_so_far>\n${past}\n</conversation_so_far>\n\n` : ''}<question>${question}</question>`;
@@ -147,10 +162,12 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
         actions.push(a); onAction?.(a); break;
       }
       if (step >= MAX_TOOL_STEPS - 1) { out.push('(Stopped after several lookups.)'); break; }
-      let res; try { res = clip(await runRead(toolEnv, v.tool, v.args), TOOLS[v.tool].clip); } catch (e) { res = `error: ${e.message}`; }
+      // The app must see every plan item id: a cut-off list makes edits miss.
+      const max = app && PLAN_READS.has(v.tool) ? 40000 : TOOLS[v.tool].clip;
+      let res; try { res = clip(await runRead(toolEnv, v.tool, v.args), max); } catch (e) { res = `error: ${e.message}`; }
       transcript += `\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`;
       onText?.('\n\n');
-      const r2 = await runClaude({ model: MODELS.fast, system, prompt: transcript, onText, signal, ...(images.length ? { images } : {}) });
+      const r2 = await runClaude({ model: planIntent ? MODELS.deep : MODELS.fast, system, prompt: transcript, onText, signal, ...(images.length ? { images } : {}) });
       turnText = r2.text;
       usage = { input_tokens: (usage.input_tokens || 0) + (r2.usage?.input_tokens || 0), output_tokens: (usage.output_tokens || 0) + (r2.usage?.output_tokens || 0) };
     }
