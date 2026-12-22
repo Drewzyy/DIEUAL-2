@@ -23,6 +23,22 @@ export function parseReasoning(text) {
   }
   return out;
 }
+// A full-length session: its label or source names an FL / full-length / sample test.
+const FL_RE = /\bFL\s?\d*\b|full[- ]?length|sample test|practice exam/i;
+export const isFullLength = r => FL_RE.test(sessionLabel(r.source, r.external_id)) || FL_RE.test(r.source || '');
+function patterns(all) {
+  const sessions = [], grid = {};
+  for (const r of all) {
+    const s = sessionLabel(r.source, r.external_id);
+    if (!sessions.includes(s)) sessions.push(s);
+    if (r.correct) continue;
+    for (const c of (r.cats || 'Unclassified').split(', ')) { grid[c] ??= {}; grid[c][s] = (grid[c][s] || 0) + 1; }
+  }
+  const sum = c => Object.values(grid[c]).reduce((x, y) => x + y, 0);
+  const categories = Object.keys(grid).sort((a, b) => sum(b) - sum(a)).map(c => ({ category: c, total: sum(c), by_session: grid[c],
+    streak: Math.max(0, ...sessions.map((_, i) => { let n = 0; while (i + n < sessions.length && grid[c][sessions[i + n]]) n++; return n; })) }));
+  return { sessions, categories };
+}
 const priority = (missed, pct) => missed >= 3 || (pct < 0.5 && missed >= 2) ? 'High' : missed >= 2 || pct < 0.7 ? 'Medium' : 'Low';
 export function trackerReport(db) {
   const all = rows(db);
@@ -38,20 +54,12 @@ export function trackerReport(db) {
   const list = [...topics.values()].map(t => ({ ...t, correct: t.seen - t.missed, pct_correct: (t.seen - t.missed) / t.seen, priority: priority(t.missed, (t.seen - t.missed) / t.seen) }));
   const most_missed = list.filter(t => t.missed > 0).sort((a, b) => b.missed - a.missed || a.pct_correct - b.pct_correct || b.seen - a.seen).map((t, i) => ({ rank: i + 1, ...t }));
   const lowest_accuracy = list.filter(t => t.seen >= 2).sort((a, b) => a.pct_correct - b.pct_correct || b.seen - a.seen).map((t, i) => ({ rank: i + 1, ...t }));
-  const sessions = [], grid = {};
-  for (const r of all) {
-    const s = sessionLabel(r.source, r.external_id);
-    if (!sessions.includes(s)) sessions.push(s);
-    if (r.correct) continue;
-    for (const c of (r.cats || 'Unclassified').split(', ')) { grid[c] ??= {}; grid[c][s] = (grid[c][s] || 0) + 1; }
-  }
-  const categories = Object.keys(grid).sort((a, b) => Object.values(grid[b]).reduce((x, y) => x + y, 0) - Object.values(grid[a]).reduce((x, y) => x + y, 0))
-    .map(c => ({ category: c, total: Object.values(grid[c]).reduce((x, y) => x + y, 0), by_session: grid[c],
-      streak: Math.max(0, ...sessions.map((_, i) => { let n = 0; while (i + n < sessions.length && grid[c][sessions[i + n]]) n++; return n; })) }));
+  const pat = patterns(all), fl = patterns(all.filter(r => isFullLength(r)));
+  const { sessions, categories } = pat;
   const log = all.slice(-200).reverse().map(r => ({ id: r.id, date: r.attempted_at, session: sessionLabel(r.source, r.external_id), section: r.section, topic: r.topic,
     result: r.correct ? 'Y' : (r.guessed === 1 || r.confidence === 1) ? 'G' : 'N', seconds: r.seconds, category: r.correct ? null : r.cats || null,
     confidence: r.confidence, my_answer: r.my_answer, correct_answer: r.correct_answer, summary: r.stem_note, responses: parseReasoning(r.reasoning) }));
   return { totals: { logged: n, pct_correct: n ? k / n : null, guess_rate: n ? guesses / n : null,
       avg_seconds: (() => { const t = all.filter(r => r.seconds > 0); return t.length ? t.reduce((s, r) => s + r.seconds, 0) / t.length : null; })() },
-    most_missed, lowest_accuracy, sessions, categories, log };
+    most_missed, lowest_accuracy, sessions, categories, full_lengths: fl, log };
 }

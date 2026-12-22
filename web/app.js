@@ -799,9 +799,20 @@ function trackerStats(t) {
     ...[['Logged', T.logged], ['% correct', pct(T.pct_correct)], ['Guess rate', pct(T.guess_rate)], ['Avg time', sec(T.avg_seconds)]].map(([l, v]) => h('div', { class: 'card c3' }, h('h2', {}, l), h('div', { class: 'stat' }, v))),
     h('div', { class: 'card c6' }, h('h2', {}, 'Most missed topics'), tbl(topicCols, t.most_missed)),
     h('div', { class: 'card c6' }, h('h2', {}, 'Lowest accuracy (seen 2+)'), tbl(topicCols, t.lowest_accuracy)),
-    h('div', { class: 'card c12', style: { overflowX: 'auto' } }, h('h2', {}, 'Cross-exam patterns'), h('p', { class: 'muted' }, 'Misses by error category per session. Bold = showed up 3+ sessions in a row.'),
-      t.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...t.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
-        ...t.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, c.category.replace(/_/g, ' ')), ...t.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total)))) : h('div', { class: 'empty' }, 'No misses logged yet')));
+    crossExam(t));
+}
+function crossExam(t) {
+  const body = h('div', {}), bar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
+  const show = fl => {
+    const p = fl ? t.full_lengths : t;
+    for (const b of bar.children) b.classList.toggle('on', (b.dataset.v === 'fl') === fl);
+    body.replaceChildren(p.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...p.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
+      ...p.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, c.category.replace(/_/g, ' ')), ...p.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total))))
+      : h('div', { class: 'empty' }, fl ? 'No full-length misses logged yet. Sessions count as full lengths when their name has FL, full-length or sample test.' : 'No misses logged yet'));
+  };
+  bar.append(h('button', { class: 'chip', 'data-v': 'all', onclick: () => show(false) }, 'All sessions'), h('button', { class: 'chip', 'data-v': 'fl', onclick: () => show(true) }, `Full lengths (${t.full_lengths.sessions.length})`));
+  show(false);
+  return h('div', { class: 'card c12', style: { overflowX: 'auto' } }, h('h2', {}, 'Cross-exam patterns'), h('p', { class: 'muted' }, 'Misses by error category per session. Bold = showed up 3+ sessions in a row.'), bar, body);
 }
 // Where answers sat in the passage, per section + question type. Counts come from attempts logged with the extension.
 function answerLocations(r) {

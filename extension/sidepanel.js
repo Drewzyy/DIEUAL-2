@@ -139,11 +139,14 @@ async function scanOnce(force) {
   if (!snap) return;
   const sig = [snap.url, snap.kind, snap.length, snap.chosen, snap.correct, snap.qid, snap.selection.length].join('|');
   if (!force && sig === page.sig) return;
-  const newQuestion = page.snap?.stem !== snap.stem || page.snap?.url !== snap.url || (!!page.snap?.qid && !!snap.qid && page.snap.qid !== snap.qid);
+  // A question's identity: its id, else its stem, else its choice texts. Qbanks often keep one URL for a whole block,
+  // so a change in any of these (or the URL) is a new question. Without any fingerprint, fall back to the URL alone.
+  const fp = x => x ? (x.qid || x.stem || Object.values(x.choices || {}).join('|') || '') : '';
+  const newQuestion = !page.snap || page.snap.url !== snap.url || (fp(snap) !== fp(page.snap) && (!!fp(snap) || !!fp(page.snap)));
   const m = SITES.find(([re]) => re.test(snap.host));
   if (newQuestion) stashQuestion(page.snap); // save the question being left, before `page` points at the new one
   page = { ...page, snap, sig, source: m ? m[1] : 'other', label: m ? m[2] : snap.host };
-  if (newQuestion) { userTouched = {}; page.guesses = []; q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; if (!restoreQuestion(snap)) guessConcept(); }
+  if (newQuestion) { page.qtok = (page.qtok || 0) + 1; userTouched = {}; page.guesses = []; for (const id of ['mine', 'keyans']) setLetter(id, ''); for (const id of ['result', 'conf']) setSeg(id, ''); q = { start: Date.now(), answeredAt: null, cardRequested: false }; clearAuto(); $('reason').value = ''; $('cardpicks').textContent = ''; $('explain').value = ''; $('rule').value = ''; $('expfb').hidden = true; $('skipexp').hidden = true; $('logq').textContent = 'Log attempt'; $('pathint').hidden = true; if (!restoreQuestion(snap)) guessConcept(); }
   if (snap.chosen && !q.answeredAt) q.answeredAt = Date.now();
   renderPage(snap);
   autofill(snap);
@@ -170,11 +173,12 @@ function restoreQuestion(s) {
   return true;
 }
 async function guessConcept() {
-  const s = page.snap; if (!s) return;
+  const s = page.snap, tok = page.qtok; if (!s) return;
   const hint = [s.subject, s.system, s.topic, ...(s.breadcrumb || [])].filter(Boolean).join(' ');
   const text = s.stem ? [hint, s.passage, s.stem, ...Object.values(s.choices)].filter(Boolean).join('\n') : s.text;
-  try { page.guesses = await api('/concept/guess', { method: 'POST', body: { text: text.slice(0, 8000) } }); } catch { page.guesses = []; }
-  renderPage(page.snap); autofill(page.snap);
+  let g; try { g = await api('/concept/guess', { method: 'POST', body: { text: text.slice(0, 8000) } }); } catch { g = []; }
+  if (page.qtok !== tok) return; // the question changed while guessing: drop the stale answer
+  page.guesses = g; renderPage(page.snap); autofill(page.snap);
 }
 
 function renderPage(s, msg) {
@@ -234,9 +238,17 @@ function renderDetail(s) {
 }
 
 function setLetter(id, v) { pick[id] = v || ''; for (const x of $(id).children) x.classList.toggle('on', x.dataset.v === pick[id]); }
-const AUTO_FIELDS = ['qid', 'concept', 'secs', 'tags', 'front', 'back', 'gap', 'aamc', 'move528', 'qtype', 'aloc', 'wherenote'];
+const AUTO_FIELDS = ['qid', 'subject', 'concept', 'secs', 'tags', 'front', 'back', 'gap', 'aamc', 'move528', 'qtype', 'aloc', 'wherenote'];
 function clearAuto() { for (const id of AUTO_FIELDS) { $(id).classList.remove('auto'); if (!userTouched[id] && id !== 'tags') $(id).value = ''; } }
 function fill(id, value) { if (userTouched[id] || value == null || value === '') return; if ($(id).value !== String(value)) { $(id).value = value; } $(id).classList.add('auto'); }
+// Subject: the page's own label wins (CARS / section names), else the top concept guess's subject.
+function guessSubject(s, guesses) {
+  const lab = `${s?.contentCategory || ''} ${s?.topic || ''} ${s?.section || ''}`;
+  if (/\bcars\b|critical analysis/i.test(lab)) return 'cars';
+  const map = [[/organic|orgo/i, 'orgo'], [/biochem/i, 'biochem'], [/physic/i, 'physics'], [/chem/i, 'genchem'], [/psych/i, 'psych'], [/sociol/i, 'soc'], [/biolog/i, 'bio']];
+  for (const [re, id] of map) if (re.test(lab)) return id;
+  return guesses?.[0]?.subject_id && guesses[0].subject_id !== 'reasoning' ? guesses[0].subject_id : null;
+}
 function autofill(s) {
   if (!s) return;
   if (s.chosen && !userTouched.mine) setLetter('mine', s.chosen);
@@ -245,6 +257,8 @@ function autofill(s) {
   if (s.flagged && !userTouched.conf) setSeg('conf', '2'); // you flagged it on the qbank: treat as unsure
   fill('qid', s.qid);
   if (page.guesses[0]) { const x = concepts.find(k => k.id === page.guesses[0].id); if (x) fill('concept', x.label); }
+  const subj = guessSubject(s, page.guesses);
+  if (subj) fill('subject', [...$('subject').options].find(o => o.value.startsWith(subj + '|'))?.value);
   // time: the page's own "time spent" wins; otherwise the panel's timer from question shown → answer picked
   const measured = q.answeredAt ? Math.round((q.answeredAt - q.start) / 1000) : null;
   fill('secs', s.timeSpent ?? (measured && measured >= 3 && measured < 3 * 3600 ? measured : null));
@@ -342,7 +356,7 @@ async function logQuestion() {
       correct: pick.result === '1', confidence: +pick.conf, seconds: +$('secs').value || undefined,
       my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, guessed: pick.conf === '1' ? true : undefined, stem_note: q.summary || undefined,
       question_type: $('qtype').value || undefined, answer_loc: $('aloc').value || undefined, where_note: $('wherenote').value.trim() || undefined,
-      topic_label: page.snap?.topic || undefined } });
+      topic_label: page.snap?.topic || undefined, section: $('subject').value.split('|')[1] || undefined } });
     q.logged = true; $('logq').textContent = 'Logged ✓';
     toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
     // keep what was logged on screen; a new question resets the form

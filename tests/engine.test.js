@@ -324,6 +324,12 @@ test('tracker report: session labels, most-missed topics and cross-exam categori
   assert.equal(r.most_missed[0].missed, 2);
   assert.ok(r.sessions.includes('BP FL1'));
   assert.equal(r.log.length, 3);
+  // full lengths view: only FL sessions, a qbank session stays out
+  a.run(db.prepare("INSERT INTO question_record (source, external_id, section, created_at) VALUES ('uworld', 'u9', 'BB', '2026-06-29') RETURNING id").get().id, 0);
+  const r2 = trackerReport(db);
+  assert.deepEqual(r2.full_lengths.sessions, ['BP FL1']);
+  assert.equal(r2.full_lengths.categories[0].total, 2);
+  assert.ok(r2.sessions.includes('UWORLD'));
 });
 
 test('tracker log carries what I said for each question (answers + reasoning sections)', async () => {
