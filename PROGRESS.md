@@ -327,3 +327,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.51: extension reads a page-level Correct/Incorrect verdict and infers your pick when only the right choice is marked, so right answers log as right.
 - 0.15.52: extension detects the AAMC hub (mcatofficialprep.org); Log anyway appears when the AI check fails; logging needs a Result; session open-miss count skips confident correct answers; Mac open steps updated for macOS 15.
 - 0.15.53: rebuild so the Mac installer ships (0.15.52's Mac upload failed); release is marked latest only once the Mac build succeeds.
+- 0.15.54: Mac CI jobs moved from macos-26 to macos-15 runners; macos-26 jobs kept getting cancelled in the queue.
