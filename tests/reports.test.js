@@ -118,3 +118,16 @@ test('full-length scores: in-period list and change vs the previous exam', () =>
   const old = buildReport(db, { end: '2026-11-20', now: NOW }).full_lengths;
   assert.equal(old.in_period.length, 0); assert.match(old.note, /No full-length in this period/);
 });
+
+test('performance view: accuracy by topic with sample flag, and full-length totals over time', () => {
+  const db = fresh();
+  for (let i = 0; i < 6; i++) att(db, '2026-12-01', 'enzyme-inhibition', i < 3);
+  att(db, '2026-12-02', 'operant-conditioning', true);
+  const q = buildReport(db, { now: NOW }).questions;
+  const enz = q.by_topic.find(t => t.n === 6), op = q.by_topic.find(t => t.n === 1);
+  assert.ok(enz && op, 'both topics listed'); assert.equal(enz.section, 'BB'); assert.equal(enz.k, 3); assert.equal(enz.enough, true); assert.equal(op.enough, false);
+  assert.equal(q.by_topic[0], enz, 'sorted by volume');
+  db.prepare("INSERT INTO exam (taken_on, provider, name, total) VALUES ('2026-11-01','AAMC','FL1',500),('2026-11-20','AAMC','FL2',506),('2026-11-25','AAMC','FL3',NULL)").run();
+  const fl = buildReport(db, { now: NOW }).full_lengths;
+  assert.deepEqual(fl.series.map(e => e.total), [500, 506], 'only scored exams, oldest first');
+});

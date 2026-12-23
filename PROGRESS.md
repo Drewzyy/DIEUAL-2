@@ -330,3 +330,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.54: Mac CI jobs moved from macos-26 to macos-15 runners; macos-26 jobs kept getting cancelled in the queue.
 - 0.15.55: extension reads AAMC review containers graded "correct" as a right answer; stray "Your answer" text from other page views no longer overrides it.
 - 0.15.56: release no longer offers the browser-based macOS zip (Mac gets the dmg only); extension reads the AAMC review box as graded even when it carries an is-hidden class, so stray "Your answer" text no longer wins.
+- 0.15.57: updater points at Drewzyy/DIEUAL-2. Report adds questions by topic (greyed under 5) and full-length totals over time.

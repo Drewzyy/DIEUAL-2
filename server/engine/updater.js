@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const REPO = 'Drewzyy/mcunt';
+export const REPO = 'Drewzyy/DIEUAL-2';
 
 export function compareVersions(a, b) {
   const pa = String(a).replace(/^v/, '').split('.').map(Number), pb = String(b).replace(/^v/, '').split('.').map(Number);

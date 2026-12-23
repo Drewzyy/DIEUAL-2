@@ -22,8 +22,8 @@ export function buildReport(db, { period = 'week', end, now = new Date() } = {})
   const cur = d => inR(d, start, endD), prev = d => inR(d, pStart, pEnd);
 
   // ----- questions
-  const attempts = db.prepare(`SELECT a.id, a.attempted_at, a.correct, a.confidence, a.seconds, q.concept_id, coalesce(q.section,'?') section
-    FROM question_attempt a JOIN question_record q ON q.id=a.question_id`).all().map(r => ({ ...r, day: localDay(r.attempted_at) }));
+  const attempts = db.prepare(`SELECT a.id, a.attempted_at, a.correct, a.confidence, a.seconds, q.concept_id, coalesce(q.section,'?') section, coalesce(t.name, q.topic_label, q.topic_id) topic
+    FROM question_attempt a JOIN question_record q ON q.id=a.question_id LEFT JOIN topic t ON t.id=q.topic_id`).all().map(r => ({ ...r, day: localDay(r.attempted_at) }));
   const agg = rows => ({ n: rows.length, k: rows.reduce((a, r) => a + r.correct, 0), accuracy: acc(rows.reduce((a, r) => a + r.correct, 0), rows.length) });
   const A = attempts.filter(r => cur(r.day)), P = attempts.filter(r => prev(r.day));
   const a = agg(A), p = agg(P);
@@ -36,7 +36,10 @@ export function buildReport(db, { period = 'week', end, now = new Date() } = {})
   const questions = { ...a, prev: p, delta: delta(a, p, MIN.questions),
     note: a.n < MIN.questions ? `Only ${a.n} question${a.n === 1 ? '' : 's'} in this period; accuracy needs at least ${MIN.questions} to mean anything.`
       : p.n < MIN.questions ? `The previous period has ${p.n} question${p.n === 1 ? '' : 's'}, so there is nothing to compare with yet (needs ${MIN.questions}).` : null,
-    by_section, weekly };
+    by_section, weekly,
+    by_topic: [...new Set(A.filter(r => r.topic).map(r => r.topic))].map(t => { const rows = A.filter(r => r.topic === t), x = agg(rows), y = agg(P.filter(r => r.topic === t));
+      return { topic: t, section: rows[0].section, ...x, prev_n: y.n, delta: delta(x, y, MIN.section), enough: x.n >= MIN.section }; }).sort((a, b) => b.n - a.n || a.topic.localeCompare(b.topic)),
+    untagged: A.filter(r => !r.topic).length };
 
   // ----- time studied (three separate measures: they overlap, so they are never added together)
   const sess = db.prepare('SELECT started_at, ended_at, completed FROM study_session WHERE ended_at IS NOT NULL').all()
@@ -96,7 +99,7 @@ export function buildReport(db, { period = 'week', end, now = new Date() } = {})
   const exams = db.prepare('SELECT taken_on, provider, name, total, cp, cars, bb, ps FROM exam ORDER BY taken_on, id').all();
   const inPeriod = exams.filter(e => cur(e.taken_on)), before = exams.filter(e => e.taken_on < start);
   const lastIn = inPeriod.filter(e => e.total).at(-1), prevExam = (lastIn ? exams.filter(e => e.total && (e.taken_on < lastIn.taken_on || (e.taken_on === lastIn.taken_on && e !== lastIn))) : before.filter(e => e.total)).at(-1);
-  const fl = { in_period: inPeriod, recent: exams.slice(-6), latest_delta: lastIn && prevExam ? { total: lastIn.total - prevExam.total, from: prevExam.taken_on, from_total: prevExam.total } : null,
+  const fl = { in_period: inPeriod, recent: exams.slice(-6), series: exams.filter(e => e.total), latest_delta: lastIn && prevExam ? { total: lastIn.total - prevExam.total, from: prevExam.taken_on, from_total: prevExam.total } : null,
     note: !exams.length ? 'No full-length scores logged yet.' : !inPeriod.length ? `No full-length in this period. The most recent was ${exams.at(-1).taken_on}${exams.at(-1).total ? ` (${exams.at(-1).total})` : ''}.` : null };
 
   const enough = a.n >= MIN.questions;
