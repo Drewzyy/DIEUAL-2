@@ -173,7 +173,7 @@ jobs:
           tag_name: ${{ steps.ver.outputs.v }}
           target_commitish: ${{ github.sha }}
           name: MCAT Ascend ${{ steps.ver.outputs.v }}
-          make_latest: true
+          make_latest: ${{ needs.desktop-macos.result == 'success' }}  # Mac updater reads latest; keep the last release that has Mac files
           files: |
             artifacts/MCAT-Ascend-Setup.exe
             artifacts/MCAT-Ascend.dmg
