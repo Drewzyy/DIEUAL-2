@@ -252,7 +252,8 @@ export function readPage() {
   // a visible question container graded as a whole (class token "correct"/"incorrect", e.g. AAMC review) is the strongest verdict
   let boxVerdict = null;
   for (const e of document.querySelectorAll('[class*="question" i][class*="correct" i], [class*="answer-container" i][class*="correct" i]')) {
-    if (e.querySelector('[class*="choice" i], [class*="answer-button" i]') == null || !visible(e)) continue;
+    // AAMC keeps an "is-hidden" class on the shown box and puts the choices in a sidebar, so check the parent too and skip the choice test
+    if (!(visible(e) || (e.parentElement && visible(e.parentElement))) || (e.textContent || '').trim().length < 20) continue;
     if (e.classList.contains('incorrect') || e.classList.contains('wrong')) { boxVerdict = 'wrong'; break; }
     if (e.classList.contains('correct')) boxVerdict ||= 'right';
   }

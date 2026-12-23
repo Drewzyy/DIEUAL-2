@@ -180,7 +180,6 @@ jobs:
             artifacts/MCAT-Ascend.exe
             artifacts/MCAT-Ascend-Chrome-Extension.zip
             artifacts/MCAT-Ascend-macos
-            artifacts/MCAT-Ascend-macOS.zip
             artifacts/MCAT-Ascend-Anki-Addon.ankiaddon
           body: |
             ## Anki add-on
@@ -195,7 +194,7 @@ jobs:
             - The desktop app checks for updates on launch and shows an **Update available: Download** banner that opens this page. Install the new installer over the old one; your data is untouched.
             - Chrome extension: download the zip, unzip, chrome://extensions → Developer mode → Load unpacked (or load `extension` inside your data folder, which the app keeps current). Paste the key from Settings → Browser extension.
 
-            ## Standalone builds (still available)
+            ## Windows standalone (browser version, still available)
 
             Download **MCAT-Ascend.exe** and double-click it. A console window opens and your browser goes to http://127.0.0.1:4317. Keep the window open while studying. Close the desktop app before running the standalone one (both use port 4317).
 
@@ -203,4 +202,4 @@ jobs:
             - Link your Obsidian vault: Obsidian screen, Vault location, paste the folder path.
             - The standalone app updates itself: every launch it checks here, downloads and verifies the new exe, and asks you to restart.
 
-            **macOS standalone (Apple Silicon):** download **MCAT-Ascend-macOS.zip**, unzip, move **MCAT-Ascend-macos** anywhere, open it once, then Privacy & Security → Open Anyway. Data is kept in a `MCAT Ascend Data` folder next to the binary (or ~/Documents/MCAT Ascend if that is not writable). It updates itself using the raw **MCAT-Ascend-macos** file.
+            **Mac:** use **MCAT-Ascend.dmg** only. The raw **MCAT-Ascend-macos** file is the browser-based engine kept for old standalone installs to self-update; do not download it.

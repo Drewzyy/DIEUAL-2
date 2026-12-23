@@ -122,3 +122,8 @@ test('reader: AAMC review graded right at the container beats stray "Your answer
   const s = await run(page, 'aamc-review-right.html', 'readPage');
   assert.equal(s.correct, 'B'); assert.equal(s.chosen, 'B'); assert.equal(s.verdict, 'right');
 }));
+
+test('reader: AAMC review box with is-hidden class still counts as graded right', { skip }, () => withPage(async page => {
+  const s = await run(page, 'aamc-review-hidden.html', 'readPage');
+  assert.equal(s.correct, 'D'); assert.equal(s.chosen, 'D'); assert.equal(s.verdict, 'right');
+}));
