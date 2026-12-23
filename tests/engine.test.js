@@ -259,6 +259,15 @@ test('guided session orders plan + mission into one day with breaks and no dupli
   assert.equal(s.done, 0);
 });
 
+test('session open-miss count skips confident correct answers', async () => {
+  const { buildSession } = await import('../server/engine/session.js');
+  const db = fresh();
+  S.recordAttempt(db, { source: 'uworld', external_id: 'w', correct: false, confidence: 3, attempted_at: '2026-12-14T10:00:00Z' });
+  S.recordAttempt(db, { source: 'uworld', external_id: 'c', correct: true, confidence: 3, attempted_at: '2026-12-14T10:05:00Z' });
+  const s = buildSession(db, os.tmpdir(), new Date('2026-12-14T15:00:00Z'));
+  assert.equal(s.open_missed, 1);
+});
+
 test('question review: 3-day window, archive old misses, mindset and guess saved', () => {
   const db = fresh();
   const now = new Date('2026-12-14T12:00:00Z');

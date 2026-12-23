@@ -190,7 +190,7 @@ jobs:
             ## Install the desktop app (recommended)
 
             - **Windows:** download **MCAT-Ascend-Setup.exe** and run it. MCAT Ascend gets its own window, an app icon and a Start menu entry. No console, no browser tab. Windows SmartScreen will warn because the installer is not code-signed: More info, Run anyway.
-            - **macOS (Apple Silicon):** download **MCAT-Ascend.dmg**, drag MCAT Ascend to Applications. First launch: right-click the app, choose Open, then Open again (the app is not notarized, so Gatekeeper blocks a double-click).
+            - **macOS (Apple Silicon):** download **MCAT-Ascend.dmg**, drag MCAT Ascend to Applications. First launch: open it once, then System Settings → Privacy & Security → Open Anyway (the app is not notarized).
             - Data lives in your per-user app-data folder (Windows `%APPDATA%\MCAT Ascend`, macOS `~/Library/Application Support/MCAT Ascend`). If you used the standalone app before and its data folder is in a standard place, the desktop app reuses it.
             - The desktop app checks for updates on launch and shows an **Update available: Download** banner that opens this page. Install the new installer over the old one; your data is untouched.
             - Chrome extension: download the zip, unzip, chrome://extensions → Developer mode → Load unpacked (or load `extension` inside your data folder, which the app keeps current). Paste the key from Settings → Browser extension.
@@ -203,4 +203,4 @@ jobs:
             - Link your Obsidian vault: Obsidian screen, Vault location, paste the folder path.
             - The standalone app updates itself: every launch it checks here, downloads and verifies the new exe, and asks you to restart.
 
-            **macOS standalone (Apple Silicon):** download **MCAT-Ascend-macOS.zip**, unzip, move **MCAT-Ascend-macos** anywhere, right-click, Open, Open. Data is kept in a `MCAT Ascend Data` folder next to the binary (or ~/Documents/MCAT Ascend if that is not writable). It updates itself using the raw **MCAT-Ascend-macos** file.
+            **macOS standalone (Apple Silicon):** download **MCAT-Ascend-macOS.zip**, unzip, move **MCAT-Ascend-macos** anywhere, open it once, then Privacy & Security → Open Anyway. Data is kept in a `MCAT Ascend Data` folder next to the binary (or ~/Documents/MCAT Ascend if that is not writable). It updates itself using the raw **MCAT-Ascend-macos** file.

@@ -15,7 +15,7 @@ Download the latest release from the GitHub Releases page of this project.
 
 **Mac (Apple Silicon)**
 1. Download `MCAT-Ascend.dmg`, open it, and drag MCAT Ascend to Applications.
-2. The first time, do not double-click. Right-click the app, choose **Open**, then **Open** again (the app is not notarized, so macOS blocks a normal double-click). After that it opens normally.
+2. The first time, double-click it once, click Done on the warning, then go to System Settings → Privacy & Security, scroll down and click **Open Anyway** next to MCAT Ascend (macOS 15 removed the right-click Open trick). After that it opens normally.
 
 The app checks for updates when it starts and shows an **Update available** banner. Click **Download** and install the new version over the old one; your data is untouched.
 
@@ -70,7 +70,7 @@ The URL is a secret, so it is stored only on that computer and shown masked; **R
 
 ## 4. Troubleshooting
 
-**Mac says the app "can't be opened" or "is damaged".** The app is not notarized. Right-click it in Applications, choose Open, then Open again. If it still refuses: System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to MCAT Ascend.
+**Mac says the app "can't be opened" or "is damaged".** The app is not notarized. Go to System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to MCAT Ascend.
 
 **Mac (macOS 27): the app closes right away or the window stays blank.** Update to the newest MCAT Ascend; since 0.10.2 the engine runs without V8's JIT, which fixes the macOS 27 crash. Features still work; only the engine is a little slower. If you are on an old version, install the latest `.dmg` over it.
 

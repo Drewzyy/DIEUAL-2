@@ -5,7 +5,7 @@ import { readResultsPage } from './tablereader.js';
 
 const $ = id => document.getElementById(id);
 const SITES = [
-  [/uworld\.com$/, 'uworld', 'UWorld'], [/aamc\.org$/, 'aamc', 'AAMC'], [/blueprintprep\.com$/, 'blueprint', 'Blueprint'],
+  [/uworld\.com$/, 'uworld', 'UWorld'], [/aamc\.org$/, 'aamc', 'AAMC'], [/mcatofficialprep\.org$/, 'aamc', 'AAMC'], [/blueprintprep\.com$/, 'blueprint', 'Blueprint'],
   [/jackwestin\.com$/, 'jackwestin', 'Jack Westin'], [/khanacademy\.org$/, 'khan', 'Khan Academy'], [/kaptest\.com$/, 'kaplan', 'Kaplan'],
   [/princetonreview\.com$/, 'princeton', 'Princeton Review'],
 ];
@@ -348,6 +348,7 @@ function composeNotes() {
 }
 async function logQuestion() {
   if (q.logged) return toast('Already logged this question', 'bad');
+  if (pick.result !== '1' && pick.result !== '0') return toast('Set Result (right or wrong) first', 'bad');
   if (!q.explainOk && !q.explainSkip) { $('explain').focus(); return toast('Explain it back and get it approved first', 'bad'); }
   const c = concepts.find(x => x.label === $('concept').value);
   if ($('concept').value && !c) return toast('Pick a concept from the list', 'bad');
@@ -586,7 +587,7 @@ async function checkExplanation() {
     list(v.pass ? 'Worth adding (optional):' : 'Still missing:', v.missing);
     $('skipexp').hidden = v.pass || q.explainTries < 2; // escape hatch after two honest tries
     toast(v.pass ? 'Explanation approved. You can log it.' : 'Close. Work through the hints and try again.', v.pass ? 'good' : 'bad');
-  } catch (e) { toast(e.message, 'bad'); } finally { btn.disabled = false; btn.textContent = 'Check my explanation'; }
+  } catch (e) { if (q === myQ) $('skipexp').hidden = false; toast(`${e.message} You can log anyway.`, 'bad'); } finally { btn.disabled = false; btn.textContent = 'Check my explanation'; }
 }
 
 // Learned hint: where answers to this question type have sat in your own logged attempts (counts come from the app).

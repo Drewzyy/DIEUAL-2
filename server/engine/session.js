@@ -30,7 +30,7 @@ export function buildSession(db, vaultDir, now = new Date()) {
   const plan = planToday(db, vaultDir, now);
   const mission = getMission(db, date) || generateMission(db, now);
   const anki = ankiSummary(db, now);
-  const openMissed = listMissed(db, { status: 'open' }).length;
+  const openMissed = listMissed(db, { status: 'open' }).filter(m => m.kind !== 'correct').length;
   const steps = [];
 
   const planItems = plan && plan.is_real_today ? [...plan.rollovers.map(i => ({ ...i, rollover: true })), ...plan.today] : [];
