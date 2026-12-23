@@ -117,3 +117,8 @@ test('reader: answered right with only the green choice marked and a "Correct" b
   const s = await run(page, 'right-answer.html', 'readPage');
   assert.equal(s.correct, 'B'); assert.equal(s.chosen, 'B'); assert.equal(s.verdict, 'right');
 }));
+
+test('reader: AAMC review graded right at the container beats stray "Your answer" text from an offscreen card', { skip }, () => withPage(async page => {
+  const s = await run(page, 'aamc-review-right.html', 'readPage');
+  assert.equal(s.correct, 'B'); assert.equal(s.chosen, 'B'); assert.equal(s.verdict, 'right');
+}));

@@ -249,18 +249,27 @@ export function readPage() {
   const caRe = new RegExp('(?:[Cc]orrect\\s+(?:[Aa]nswer|[Cc]hoice|[Oo]ption)(?:\\s+(?:is|was))?|[Tt]he\\s+(?:[Aa]nswer|[Kk]ey)\\s+is|[Aa]nswer\\s*[:]|[Cc]orrect\\s*[:])[:\\s]+' + LET);
   const yaRe = new RegExp('(?:[Yy]our\\s+(?:[Aa]nswer|[Cc]hoice|[Ss]election|[Rr]esponse)(?:\\s+was)?|[Yy]ou\\s+(?:[Ss]elected|[Cc]hose|[Pp]icked|[Aa]nswered)(?:\\s+(?:choice|option))?)[:\\s]+' + LET);
   const ca = caRe.exec(text); if (ca && !correct) { correct = ca[1]; detection.correct = 'text'; }
-  const ya = yaRe.exec(text); if (ya && !chosen) { chosen = ya[1]; detection.chosen = 'text'; }
+  // a visible question container graded as a whole (class token "correct"/"incorrect", e.g. AAMC review) is the strongest verdict
+  let boxVerdict = null;
+  for (const e of document.querySelectorAll('[class*="question" i][class*="correct" i], [class*="answer-container" i][class*="correct" i]')) {
+    if (e.querySelector('[class*="choice" i], [class*="answer-button" i]') == null || !visible(e)) continue;
+    if (e.classList.contains('incorrect') || e.classList.contains('wrong')) { boxVerdict = 'wrong'; break; }
+    if (e.classList.contains('correct')) boxVerdict ||= 'right';
+  }
+  // page-wide prose ("Your answer: A") can come from other hidden or offscreen views, so it never overrides a container graded right
+  const ya = yaRe.exec(text); if (ya && !chosen && boxVerdict !== 'right') { chosen = ya[1]; detection.chosen = 'text'; }
   // page-level verdict ("Correct", "You answered correctly", "Incorrect"): when you get it right most qbanks only mark the one green choice
-  let verdict = null;
+  let verdict = boxVerdict;
+  if (verdict) detection.verdict = 'container';
   const vEls = [...document.querySelectorAll('[class*="status" i], [class*="result" i], [class*="verdict" i], [class*="feedback" i], [role="status"], [aria-live], h1, h2, h3, h4, strong, b, span, div')].filter(e => e.children.length <= 2);
-  for (const e of vEls) {
+  for (const e of verdict ? [] : vEls) {
     const t = (e.textContent || '').trim();
     if (t.length > 40) continue;
     if (/^(incorrect|wrong|not correct|you answered incorrectly|your answer (is|was) (incorrect|wrong))[.!]?$/i.test(t)) { verdict = 'wrong'; break; }
     if (/^(correct|correct!|you answered correctly|your answer (is|was) correct|well done)[.!]?$/i.test(t)) verdict ||= 'right';
   }
   if (!verdict) { if (/\byou answered (this )?(question )?incorrectly\b|\byour answer (is|was) (incorrect|wrong)\b/i.test(text)) verdict = 'wrong'; else if (/\byou answered (this )?(question )?correctly\b|\byour answer (is|was) correct\b/i.test(text)) verdict = 'right'; }
-  if (verdict) detection.verdict = 'text';
+  if (verdict && !detection.verdict) detection.verdict = 'text';
   // a single correct marker and no wrong marker anywhere: you picked the right one
   if (!verdict && correct && !chosen && wrongs.length === 0 && rights.length === 1) { verdict = 'right'; detection.verdict = 'no-wrong-mark'; }
   if (verdict === 'right' && correct && !chosen) { chosen = correct; detection.chosen = 'verdict'; }
