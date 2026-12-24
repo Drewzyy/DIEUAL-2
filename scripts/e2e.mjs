@@ -96,8 +96,9 @@ try {
     if (last !== title) throw new Error(`move on did not send "${title}" to the bottom (got "${last}")`);
     await page.reload(); await page.waitForSelector('[data-testid=session-list]');
     if (await page.locator('[data-testid=session-list] .sess-row .linkish').last().innerText() !== title) throw new Error('order not kept after reload');
-    const box = page.locator('[data-testid=session-list] .sess-row:not(.done) input[type=checkbox]').first();
-    await box.check(); await page.waitForSelector('.confetti');
+    // Pin the element: the :not(.done) locator would re-resolve to the next row once this one is checked.
+    const box = await page.locator('[data-testid=session-list] .sess-row:not(.done) input[type=checkbox]').first().elementHandle();
+    await box.click(); await page.waitForSelector('.confetti');
     await page.screenshot({ path: `${shots}/01d-session-list.png` });
   });
 
