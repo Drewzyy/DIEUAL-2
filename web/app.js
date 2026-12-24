@@ -1,5 +1,6 @@
 // MCAT Ascend UI. No framework; DOM built with h() so user text is never parsed as HTML.
 import * as LM from './labs-math.js';
+import { parseRoute } from './route.js';
 const TOKEN = document.querySelector('meta[name=ascend-token]').content;
 const $ = s => document.querySelector(s);
 const api = async (path, opts = {}) => {
@@ -43,6 +44,7 @@ const INFO = {
   arsenal: ['Your arsenal', 'The resources, decks and links from your Command Center file. Progress is derived, never typed: planned tasks checked off (matched to each resource by name and dates) and questions you logged here. Pace is what is left divided by days until access ends. Links are only checked for obvious placeholders; the app never opens them, so none is ever shown as confirmed working.'],
   resources: ['Resource bank', 'Each resource you own, most urgent first: items left, percent done, days until access ends and the daily pace needed. "Done" is the count you enter (type a number and press Update; negative undoes). "Logged here" counts questions you recorded in this app under that source since the start date, shown separately so you can see the gap.'],
   missed: ['Question analytics', 'Your stats and, for every question you logged (mostly from the extension), what you said: your answer vs the key, confidence, time, and your reasoning, gap, AAMC logic and 528 move. The fix queue underneath holds misses still to resolve. Every question lands there: misses, guesses, and clean correct answers. Correct answers get a 528 tune-up (mindset, strategy, time) and resolve once you write one. Misses and guesses get a full diagnosis: what was tested, why you missed it, the corrected understanding, and error types. It is only marked resolved after you later answer the same concept correctly with confidence on a different day. Reading the explanation is not enough.'],
+  topic: ['Topic drill', 'One topic in one place: video links, the questions you missed in it (not yet reviewed first, oldest first), matching Anki tags from your synced cards, and lock-in progress. Locked in means at least 4 of your last 5 attempts in the topic were right and your latest finished review of it said "Yes". Khan Academy links are hand-picked course or unit pages that the app has not checked.'],
   blind: ['Blind review', 'Before checking the answer, re-answer the question untimed. If you get it right on blind review, the issue was likely timing or test conditions; if not, it is a knowledge or reasoning gap.'],
   patterns: ['Error patterns', 'Counts of your error categories in the last 60 days, and concepts you have missed more than once. This is what the planner uses to pick remediation.'],
   practice: ['Practice exams', 'Build a timed or untimed set from your verified original questions (each was solved blind by a second model). Timed sets use the real MCAT pace scaled to your set size: 95 min per 59 science questions, 90 min per 53 CARS. The answer key stays on the server until you finish. Cross out choices, flag questions, rate your confidence, and highlight passage text (highlights are kept only with that set). Finishing logs every answered question as an attempt, so misses and guesses go to Missed Questions.'],
@@ -96,21 +98,25 @@ const ROUTES = [
   ['strategies', 'Strategy', '◈'], ['videos', 'Video Library', '▶'], ['labs', 'Labs', '⚗'], ['analytics', 'Stats', '∿'], ['reports', 'Reports', '▤'], ['obsidian', 'Obsidian', '◆'], ['settings', 'Settings', '⚙'], ['help', 'Help Center', '¿'],
 ];
 const VIEWS = {};
-let current = 'session';
+let current = 'session', currentParam = null;
 let goSeq = 0;
 async function go(route) {
-  if (route === 'missions') route = 'session'; // old links: the checklist lives in Today
-  if (route !== 'session') document.body.classList.remove('focus-mode');
+  let { view, param } = parseRoute(route);
+  if (view === 'missions') view = 'session'; // old links: the checklist lives in Today
+  if (view === 'topic' && !param && current === 'topic') param = currentParam; // go(current) redraws the same topic
+  if (!VIEWS[view] || (view === 'topic' && !param)) { view = 'session'; param = null; }
+  if (view !== 'session') document.body.classList.remove('focus-mode');
   // Re-rendering the same view (e.g. after ticking a checkbox) keeps the scroll position instead of jumping to the top.
-  const same = (VIEWS[route] ? route : 'session') === current && $('#main').childElementCount > 0;
+  const same = view === current && param === currentParam && $('#main').childElementCount > 0;
   const keep = same ? [window.scrollY, $('#main').scrollTop, document.scrollingElement?.scrollTop || 0] : null;
-  current = VIEWS[route] ? route : 'session';
-  if (location.hash.slice(1) !== current) history.replaceState(null, '', '#' + current);
+  current = view; currentParam = param;
+  const hash = param ? `${view}/${param}` : view;
+  if (location.hash.slice(1) !== hash) history.replaceState(null, '', '#' + hash);
   renderNav();
   const main = $('#main');
   if (!keep) main.replaceChildren(h('p', { class: 'skel' }, 'Loading…'));
   const tok = ++goSeq;
-  try { const [v, tt] = await Promise.all([VIEWS[current](), tabTasks(current)]); if (tok !== goSeq) return; if (tt && v.children.length) v.insertBefore(tt, [...v.children].find(c => c.tagName !== 'H1' && !c.classList.contains('sub')) || null); main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
+  try { const [v, tt] = await Promise.all([VIEWS[current](currentParam), tabTasks(current)]); if (tok !== goSeq) return; if (tt && v.children.length) v.insertBefore(tt, [...v.children].find(c => c.tagName !== 'H1' && !c.classList.contains('sub')) || null); main.replaceChildren(v); } catch (e) { main.replaceChildren(h('div', { class: 'card' }, h('h2', {}, 'Something went wrong'), h('p', { class: 'bad' }, e.message), h('button', { onclick: () => go(current) }, 'Retry'))); }
   main.focus({ preventScroll: true });
   if (keep) { main.scrollTop = keep[1]; if (document.scrollingElement) document.scrollingElement.scrollTop = keep[2]; window.scrollTo(0, keep[0]); }
   renderCountdown(); updateMini();
@@ -185,8 +191,13 @@ VIEWS.dashboard = async () => {
   const nextTask = dash.mission?.tasks.find(t => !t.done);
   const nextPlan = plan?.today.find(i => !i.done_at);
   const mot = await api('/motivation').catch(() => null);
+  const [openTopic, nextTopic] = await api('/review/open-topics');
   return page(greeting(), 'dashboard', null,
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('button', { class: 'primary', 'data-testid': 'start-session', onclick: () => go('session') }, "▷ Start today's session"), ' One ordered list for the day, read aloud, with timers.'),
+    openTopic ? h('div', { class: 'card', style: { marginBottom: '16px' }, 'data-testid': 'open-topic' }, h('h2', {}, 'Open topic'),
+      h('a', { href: '#topic/' + openTopic.topic_id }, `${openTopic.topic_id} · ${openTopic.name}`),
+      h('div', { class: 'muted' }, `Last review: ${openTopic.understood === 'no' ? 'No' : 'Partly'} · ${fmtDate(openTopic.reviewed_at)}`),
+      nextTopic ? h('p', { style: { margin: '8px 0 0' } }, h('a', { href: '#topic/' + nextTopic.topic_id, title: nextTopic.name }, 'Next topic →')) : null) : null,
     mot ? motivationCard(mot) : null,
     plan ? h('div', { class: 'grid', style: { marginBottom: '16px' } },
       h('div', { class: 'card', style: { gridColumn: 'span 9' } },
@@ -864,13 +875,15 @@ function tuneUpCard(m) {
         h('button', { onclick: () => openTutor(`I got a ${m.concept_name || 'question'} question right (confidence ${m.confidence ?? '?'}${m.seconds ? `, ${m.seconds}s` : ''}). My mindset: ${card.querySelector('[data-k=mindset]').value || '(not given)'}. My approach: ${card.querySelector('[data-k=strategy_note]').value || m.reasoning || '(not given)'}. Coach me like a 528 scorer: how to get there faster and with more certainty next time, and the one habit to keep.`, { screen: 'missed', concept_name: m.concept_name, attempted: true, confidence: m.confidence ?? undefined }) }, 'Ask Claude'))));
   return card;
 }
+// Notes typed but not saved when a review sends you to the topic page, by missed_review id; put back when the card is drawn again.
+const drafts = new Map();
 // Timed review of one miss. The running review lives here so it survives card redraws and saving the diagnosis.
 let activeReview = null, redrawReview = null;
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const elapsedSince = iso => clock(Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)));
 setInterval(() => { const el = $('[data-testid=review-elapsed]'); if (el && activeReview) el.textContent = elapsedSince(activeReview.started_at); }, 1000);
 // Starting and finishing redraw only this box, never the page: the card around it may hold unsaved notes.
-function reviewBox(m, target) {
+function reviewBox(m, target, onDone) {
   const box = h('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } });
   const busy = on => box.querySelectorAll('button').forEach(b => { b.disabled = on; });
   const start = async () => {
@@ -891,9 +904,10 @@ function reviewBox(m, target) {
       activeReview = null;
       Object.assign(target, await api('/review/target'));
       draw();
+      if (onDone) { toast('Review saved'); return onDone(); }
       if (understood === 'yes') return toast('Review saved');
-      if (!VIEWS.topic) return toast('Topic drill: Not built yet');
       if (!m.topic_id) return toast('Review saved. This question has no topic to drill.');
+      document.querySelectorAll('[data-missed]').forEach(c => c.stashDraft()); // leaving the page must not lose typed notes
       location.hash = 'topic/' + m.topic_id;
     } catch (e) { busy(false); fail(e); }
   };
@@ -912,7 +926,8 @@ function reviewBox(m, target) {
 }
 function missedCard(m, target) {
   if (m.kind === 'correct') return tuneUpCard(m);
-  const cats = new Set(m.categories);
+  const draft = drafts.get(m.id);
+  const cats = new Set(draft?.cats || m.categories);
   const f = (k, label, ph) => h('div', {}, h('label', {}, label), h('textarea', { 'data-k': k, placeholder: ph || '' }, m[k] || ''));
   const body = h('div', { hidden: true },
     h('div', { class: 'form' }, h('div', {}, h('label', {}, 'Blind review answer'), h('input', { 'data-k': 'blind_review_answer', value: m.blind_review_answer || '', maxlength: 4 })),
@@ -929,7 +944,7 @@ function missedCard(m, target) {
         if (b.blind_review_answer === '') delete b.blind_review_answer;
         if (b.blind_review_correct === '') delete b.blind_review_correct; else b.blind_review_correct = b.blind_review_correct === '1';
         if (b.guessed === '') delete b.guessed; else b.guessed = b.guessed === '1';
-        try { const r = await api(`/missed/${m.id}`, { method: 'PUT', body: b }); toast(r.status === 'reviewed' ? 'Diagnosed. Now prove it on a later day.' : 'Saved (needs why-wrong, corrected understanding, and an error type to count as diagnosed)'); go('missed'); } catch (e) { fail(e); } } }, 'Save diagnosis'),
+        try { const r = await api(`/missed/${m.id}`, { method: 'PUT', body: b }); drafts.delete(m.id); toast(r.status === 'reviewed' ? 'Diagnosed. Now prove it on a later day.' : 'Saved (needs why-wrong, corrected understanding, and an error type to count as diagnosed)'); go('missed'); } catch (e) { fail(e); } } }, 'Save diagnosis'),
       h('button', { onclick: () => openTutor(`Why was I wrong? I missed a ${m.concept_name || 'question'} question. My reasoning: ${m.reasoning || '(not recorded)'}. I chose ${m.my_answer || '?'}, correct was ${m.correct_answer || '?'}.`, { screen: 'missed', concept_name: m.concept_name, attempted: true, confidence: m.confidence ?? undefined }) }, 'Ask tutor')));
   const st = { open: ['bad', 'To diagnose'], reviewed: ['warn', 'Awaiting proof'], resolved: ['good', 'Resolved'] }[m.status];
   const coachEl = h('div', {});
@@ -957,6 +972,13 @@ function missedCard(m, target) {
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
       h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
       h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag' }, c.replace(/_/g, ' '))), h('span', { class: 'tag ' + st[0] }, st[1]))), quick, body);
+  card.dataset.missed = m.id;
+  card.stashDraft = () => {
+    const fields = [...card.querySelectorAll('[data-k]')].filter(el => el.value !== String(m[el.dataset.k] ?? '')).map(el => [el.dataset.k, el.value]);
+    const catsChanged = [...cats].sort().join() !== [...m.categories].sort().join();
+    if (fields.length || catsChanged) drafts.set(m.id, { fields, cats: [...cats] }); else drafts.delete(m.id);
+  };
+  for (const [k, v] of draft?.fields || []) card.querySelector(`[data-k=${k}]`).value = v;
   return card;
 }
 
@@ -1359,6 +1381,40 @@ VIEWS.reports = async () => {
     h('h2', { style: { marginTop: '20px' } }, 'Concepts: improving, stagnating, declining'), note(r.concepts.note),
     h('div', { class: 'grid' }, concList('Improving', r.concepts.improving, 'None classified yet.'), concList('Stagnating', r.concepts.stagnating, 'None classified yet.'), concList('Declining', r.concepts.declining, 'None classified yet.')),
     h('p', { class: 'muted', style: { fontSize: '12px' } }, r.concepts.method, r.concepts.insufficient ? ` ${r.concepts.insufficient} concept${r.concepts.insufficient > 1 ? 's' : ''} practiced this period had too few attempts to classify.` : ''));
+};
+
+// ---------- Topic drill ----------
+VIEWS.topic = async id => {
+  const [d, target] = await Promise.all([api('/topic/' + id), api('/review/target')]);
+  const own = d.videos.filter(v => v.source !== 'khan'), khan = d.videos.filter(v => v.source === 'khan');
+  const link = v => h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer' }, v.title);
+  const saved = own.find(v => v.source === 'topic_link');
+  const title = h('input', { 'data-testid': 'topic-link-title', 'aria-label': 'Video title', placeholder: 'Title', maxlength: 200, required: true, value: saved?.title || '' });
+  const url = h('input', { 'data-testid': 'topic-link-url', 'aria-label': 'Video link', type: 'url', placeholder: 'https://…', required: true, value: saved?.url || '' });
+  const form = h('form', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', marginTop: '8px' }, onsubmit: async e => { e.preventDefault();
+    try { await api(`/topic/${id}/link`, { method: 'POST', body: { title: title.value, url: url.value } }); toast('Link saved'); go(current); } catch (er) { fail(er); } } },
+    title, url, h('button', { 'data-testid': 'topic-link-save' }, saved ? 'Change link' : 'Add link'));
+  const l = d.lockin, mark = ok => h('span', { class: 'tag ' + (ok ? 'good' : 'warn') }, ok ? 'Met' : 'Not yet');
+  const row = p => h('div', { class: 'practice-row', 'data-attempt': p.attempt_id, style: { padding: '10px 0', borderBottom: '1px solid var(--line)' } },
+    h('div', { class: 'row between' }, h('b', {}, p.concept_name || 'Unassigned concept'),
+      h('span', { class: 'tag' }, p.reviewed ? `Reviewed: ${p.understood}` : 'Not reviewed')),
+    h('div', { class: 'muted', style: { fontSize: '12px' } }, `${p.source}${p.external_id ? ' · ' + p.external_id : ''} · ${fmtDate(p.attempted_at)} · chose ${p.my_answer || '?'}, key ${p.correct_answer || '?'} · conf ${p.confidence ?? '—'}`),
+    p.stem_note ? h('div', {}, p.stem_note) : null,
+    reviewBox({ attempt_id: p.attempt_id }, target, () => go(current)));
+  return page(`${d.topic.id} · ${d.topic.name}`, 'topic', SECTION_NAMES[d.topic.section] || d.topic.section,
+    h('div', { class: 'card', 'data-testid': 'topic-lockin' }, h('h2', {}, l.locked ? 'Locked in ✓' : 'Lock-in progress'),
+      h('p', {}, `Right in your last ${l.last5_n} attempt${l.last5_n === 1 ? '' : 's'}: ${l.last5_correct}/${l.last5_n} (needs at least 4 of 5) `, mark(l.last5_n === 5 && l.last5_correct >= 4)),
+      h('p', {}, 'Latest finished review said "Yes, I understand": ', mark(l.last_review_understood))),
+    h('div', { class: 'card', 'data-testid': 'topic-videos' }, h('h2', {}, 'Videos'),
+      own.length ? own.map(v => h('div', {}, link(v), ' ', h('span', { class: 'tag' }, v.added_by_you ? 'added by you' : 'curated'), v.concept_name ? h('span', { class: 'muted' }, ` ${v.concept_name}`) : null))
+        : h('div', { class: 'empty' }, 'No video linked yet'),
+      khan.map(v => h('div', { style: { marginTop: '6px' } }, link(v), ' ', h('span', { class: 'muted' }, 'general course/unit page, not checked by this app'))),
+      form),
+    h('div', { class: 'card', 'data-testid': 'topic-practice' }, h('h2', {}, `Practice (${d.practice.length} missed)`),
+      d.practice.length ? d.practice.map(row) : h('div', { class: 'empty' }, 'No missed questions logged in this topic.')),
+    h('div', { class: 'card', 'data-testid': 'topic-anki' }, h('h2', {}, 'Anki'),
+      d.anki.built ? h('table', {}, h('tr', {}, h('th', {}, 'Tag'), h('th', {}, 'Cards')), d.anki.tags.map(t => h('tr', {}, h('td', {}, t.tag), h('td', {}, t.cards))))
+        : h('div', { class: 'empty' }, 'Not built for this topic yet')));
 };
 
 // ---------- Video Library ----------

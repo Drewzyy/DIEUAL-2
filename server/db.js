@@ -491,6 +491,15 @@ export const MIGRATIONS = [
     UPDATE question_review SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
   END;
   `,
+  // 19: the user's own video link for a topic (topic drill page). Device-local, like the Video Library (not part of multi-device sync).
+  `
+  CREATE TABLE topic_link (
+    topic_id TEXT PRIMARY KEY REFERENCES topic(id),
+    url TEXT NOT NULL, title TEXT NOT NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+  `,
 ];
 
 export function openDb(file) {

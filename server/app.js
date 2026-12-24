@@ -42,6 +42,7 @@ import { bulkAttempts } from './engine/bulkAttempts.js';
 import * as PX from './engine/practiceExam.js';
 import { buildReport } from './engine/reports.js';
 import { startReview, finishReview, reviewTarget, openTopics } from './engine/review.js';
+import { topicPage, setTopicLink } from './engine/topic.js';
 import * as M from './engine/media.js';
 import * as N from './engine/notifications.js';
 import * as D from './engine/discord.js';
@@ -174,6 +175,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/review/:id/finish', ({ params, body }) => finishReview(db, +params.id, { understood: body.understood }));
   on('GET', '/api/review/target', () => reviewTarget(db));
   on('GET', '/api/review/open-topics', () => openTopics(db));
+  on('GET', '/api/topic/:id', ({ params }) => topicPage(db, params.id));
+  on('POST', '/api/topic/:id/link', ({ params, body }) => setTopicLink(db, params.id, body));
   on('GET', '/api/mission', () => generateMission(db));
   on('POST', '/api/mission/regenerate', () => generateMission(db, new Date(), { force: true }));
   on('PUT', '/api/mission/task/:id', ({ params, body }) => setTaskDone(db, +params.id, !!body.done) || err(404, 'task not found'));

@@ -332,3 +332,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.56: release no longer offers the browser-based macOS zip (Mac gets the dmg only); extension reads the AAMC review box as graded even when it carries an is-hidden class, so stray "Your answer" text no longer wins.
 - 0.15.57: updater points at Drewzyy/DIEUAL-2. Report adds questions by topic (greyed under 5) and full-length totals over time.
 - 0.15.58: review timer on missed cards (3 min target, then your median after 10 reviews) and a Yes/Partly/No "do I understand it" check; No/Partly topics are tracked as open. Reviews sync between devices.
+- 0.15.59: topic drill page (#topic/<id>): Video Library links, a few Khan Academy links, your own link, your misses in the topic, matching Anki tags (read-only), lock-in progress (4 of last 5 right plus last review "Yes"). Dashboard shows the open topic and Next topic.

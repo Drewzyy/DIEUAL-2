@@ -130,7 +130,7 @@ try {
     await page.waitForTimeout(300);
   });
 
-  await step('timed review of a missed question: timer against the default target, "No" is stored and the unbuilt topic drill says so', async () => {
+  await step('timed review of a missed question: timer against the default target, "No" is stored and opens the topic page', async () => {
     await nav(page, 'Missed Questions');
     await page.click('details.review-queue >> text=Enzyme inhibition'); // open the card, then type without saving
     await page.fill('[data-k=why_wrong]', 'Unsaved note typed during the review');
@@ -140,13 +140,30 @@ try {
     await page.click('[data-testid=review-finish]');
     await page.waitForSelector('text=Do I understand this now?');
     await page.click('[data-testid=review-no]');
-    await page.waitForSelector('text=Topic drill: Not built yet');
+    await page.waitForSelector('[data-testid=topic-lockin]');
+    assert.equal(await page.evaluate(() => location.hash), '#topic/1A');
+    await nav(page, 'Missed Questions');
     await page.waitForSelector('[data-testid=review-start]');
     assert.equal(await page.inputValue('[data-k=why_wrong]'), 'Unsaved note typed during the review', 'finishing a review must not wipe unsaved notes');
-    await page.click('details.review-queue >> text=Enzyme inhibition'); // close it again
     assert.equal(await page.evaluate(() => location.hash), '#missed');
     const open = await page.evaluate(async () => { const t = document.querySelector('meta[name=ascend-token]').content; return (await fetch('/api/review/open-topics', { headers: { 'x-ascend-token': t } })).json(); });
     assert.equal(open.length, 1); assert.equal(open[0].understood, 'no'); assert.equal(open[0].count, 1);
+  });
+
+  await step('topic page: lock-in criteria, practice list, own video link; dashboard links the open topic', async () => {
+    await page.goto(base + '/#topic/1A'); await page.waitForSelector('[data-testid=topic-lockin]');
+    assert.match(await page.locator('[data-testid=topic-lockin]').innerText(), /0\/1/);
+    assert.match(await page.locator('[data-testid=topic-videos]').innerText(), /No video linked yet/);
+    assert.match(await page.locator('[data-testid=topic-practice]').innerText(), /Enzyme inhibition[\s\S]*Reviewed: no/);
+    assert.match(await page.locator('[data-testid=topic-anki]').innerText(), /Not built for this topic yet/);
+    await page.fill('[data-testid=topic-link-title]', 'My enzyme video'); await page.fill('[data-testid=topic-link-url]', 'https://example.com/enzymes');
+    await page.click('[data-testid=topic-link-save]');
+    await page.waitForSelector('[data-testid=topic-videos] a:has-text("My enzyme video")');
+    assert.equal(await page.evaluate(() => location.hash), '#topic/1A', 'redraw keeps the topic');
+    await page.screenshot({ path: `${shots}/02b-topic.png`, fullPage: true });
+    await page.goto(base + '/#dashboard'); await page.click('[data-testid=open-topic] a');
+    await page.waitForSelector('[data-testid=topic-lockin]');
+    await page.goto(base + '/#missed'); await page.waitForSelector('[data-testid=review-start]', { state: 'attached' });
   });
 
   await step('diagnose the miss in Missed Questions', async () => {
