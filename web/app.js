@@ -457,6 +457,10 @@ VIEWS.plan = async () => {
   const days = Object.keys(st.hours_by_day);
   const inputs = days.map(d => h('input', { type: 'number', min: 0, max: 16, step: 0.5, value: st.hours_by_day[d], style: { width: '60px' } }));
   const out = h('div', {});
+  const uw = st.uworld || {};
+  const finish = h('input', { type: 'date', value: uw.finish_by || '', 'data-testid': 'uworld-finish-by', disabled: !uw.finish_by, onchange: async e => {
+    try { await api('/plan/settings', { method: 'PUT', body: { uworld_finish_by: e.target.value } }); go('plan'); } catch (er) { fail(er); } } });
+  const paceText = uw.warning || uw.note || (uw.status === 'done' ? 'UWorld is finished.' : `On pace: ${uw.needed_per_day} questions a day needed, ${uw.recent_per_day} a day logged over the last ${uw.recent_days} days.`);
   const render = r => out.replaceChildren(...[
     h('p', {}, `${r.moved} moved (${r.rescheduled} rescheduled, ${r.restored} restored), ${r.kept} kept, ${r.dropped} dropped. Days over budget: ${r.before?.days_over_budget ?? '?'} → ${r.after?.days_over_budget ?? '?'}.`),
     ...(r.warnings || []).map(w => h('p', { class: 'bad' }, w)),
@@ -477,6 +481,8 @@ VIEWS.plan = async () => {
       h('div', { class: 'row', style: { gap: '10px', flexWrap: 'wrap' } }, ...days.map((d, i) => h('label', {}, d + ' ', inputs[i]))),
       ...(st.notes || []).map(n => h('p', { class: 'muted' }, n.text)),
       st.last_reoptimize ? h('p', { class: 'muted' }, `Last applied: ${st.last_reoptimize.at || st.last_reoptimize.date || 'recorded'}`) : null,
+      h('div', { class: 'row', style: { gap: '8px', marginTop: '8px' } }, h('label', {}, 'Finish UWorld by ', finish), h('span', { class: 'muted' }, '14 to 21 days before the exam')),
+      h('p', { class: uw.warning ? 'bad' : 'muted', 'data-testid': 'uworld-pace' }, paceText),
       h('div', { class: 'row', style: { gap: '8px', marginTop: '8px' } }, h('button', { onclick: run(true) }, 'Preview'), h('button', { class: 'primary', onclick: run(false) }, 'Apply'))),
     planAiCard(),
     h('div', { class: 'card' }, out));
@@ -536,7 +542,9 @@ async function checklistBlock(withList = true) {
         t.concept_id ? h('button', { class: 'ghost', onclick: () => openTutor(`Teach me ${t.title.split(': ')[1] || t.title}.`, { screen: 'mission', detail: t.title, concept_id: t.concept_id }) }, 'Teach me') : null)),
     h('div', { class: 'muted', style: { whiteSpace: 'nowrap' } }, `${t.minutes} min`))) : h('div', { class: 'empty' }, m.summary));
   const plan = await api('/plan/today');
-  return [h('div', { class: 'grid', style: { marginTop: '16px' } }, h('div', { style: { gridColumn: 'span 12' } }, coachCard(plan))), withList ? notionChecklist(plan) : null].filter(Boolean);
+  const { uworld } = await api('/plan/settings');
+  return [uworld?.warning ? h('p', { class: 'bad', 'data-testid': 'uworld-warning' }, uworld.warning) : null,
+    h('div', { class: 'grid', style: { marginTop: '16px' } }, h('div', { style: { gridColumn: 'span 12' } }, coachCard(plan))), withList ? notionChecklist(plan) : null].filter(Boolean);
 }
 // Notion-style checklist: type to edit, Enter adds below, Backspace on empty deletes, drag to reorder.
 function notionChecklist(plan) {

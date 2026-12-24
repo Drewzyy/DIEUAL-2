@@ -3,6 +3,7 @@
 import { tx } from '../db.js';
 import { getProfile, today as isoToday, weakTopics, sectionSummary } from './services.js';
 import { rolloverEligible } from './plan.js';
+import { fullLengthSlots, reviewDates } from './calendarPlan.js';
 
 export const DEFAULT_HOURS = [3, 4, 4, 4, 4, 4, 6]; // Sun..Sat (same numbering as profile.rest_days)
 export const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -76,7 +77,7 @@ export function getPlanSettings(db) {
   const hours = getPlanHours(db), p = getProfile(db), last = getSetting(db, 'last_reoptimize');
   return {
     hours, hours_by_day: Object.fromEntries(DAY_NAMES.map((n, i) => [n, hours[i]])), default_hours: DEFAULT_HOURS, rest_days: p.rest_days,
-    phases: getPlanPhases(db), default_phases: DEFAULT_PHASES, aamc_expiry: aamcExpiry(db).date, notes: last?.notes || aamcNotes(db).notes, last_reoptimize: last,
+    phases: getPlanPhases(db), default_phases: DEFAULT_PHASES, uworld: uworldPace(db), aamc_expiry: aamcExpiry(db).date, notes: last?.notes || aamcNotes(db).notes, last_reoptimize: last,
   };
 }
 export function setPlanSettings(db, b = {}) {
@@ -85,6 +86,16 @@ export function setPlanSettings(db, b = {}) {
     putSetting(db, 'hours', n.map((v, i) => v ?? cur[i])); // null entries keep the current value
   }
   if (b.phases !== undefined) b.phases === null ? db.prepare("DELETE FROM plan_setting WHERE key='phases'").run() : putSetting(db, 'phases', normalizePhases(b.phases));
+  if (b.uworld_finish_by !== undefined) {
+    if (!b.uworld_finish_by) db.prepare("DELETE FROM plan_setting WHERE key='uworld_finish_by'").run();
+    else {
+      const exam = getProfile(db).exam_date;
+      if (!iso(exam)) throw bad('set your exam date first');
+      const [lo, hi] = finishWindow(exam);
+      if (!iso(b.uworld_finish_by) || b.uworld_finish_by < lo || b.uworld_finish_by > hi) throw bad(`UWorld finish-by must be 14-21 days before the exam (${lo} to ${hi})`);
+      putSetting(db, 'uworld_finish_by', b.uworld_finish_by);
+    }
+  }
   return getPlanSettings(db);
 }
 
@@ -94,6 +105,51 @@ function aamcNotes(db) {
     ? { code: 'aamc_expiry', date: e.date, text: `AAMC resources (QPacks, section banks, full-lengths) expire ${e.date}; finish them before then.` }
     : { code: 'aamc_expiry_unknown', date: null, text: 'AAMC resources (QPacks, section banks, full-lengths) should be finished by their expiry. No AAMC expiry date is recorded; add it under Resources so the plan can enforce it.' });
   return { notes, expiry: e.date };
+}
+
+// ---------- full-lengths ----------
+const isSim = it => it.cat === 'fl' && !/\breview\b/i.test(it.label || '');
+/** Dates a full-length was taken: logged exam scores, plus full-length plan items checked off. Stored records only. */
+export function takenFullLengths(db, today) {
+  const rows = db.prepare('SELECT taken_on d FROM exam').all().concat(db.prepare('SELECT date d, label, cat FROM plan_item WHERE done_at IS NOT NULL').all().filter(r => r.cat && isSim(r)));
+  return [...new Set(rows.map(r => String(r.d).slice(0, 10)))].filter(d => d <= today).sort();
+}
+export const plannedFullLengths = (db, exam) => [...new Set(db.prepare("SELECT date, label, cat FROM plan_item WHERE done_at IS NULL AND status != 'dropped' AND cat='fl' ORDER BY date").all()
+  .filter(i => isSim(i) && (!exam || i.date < exam)).map(i => i.date))];
+/** A day no full-length should land on: a weekly rest day, a day with no study hours, or an off day in the plan. */
+export function blockedDay(db, restDays, hours = getPlanHours(db)) {
+  const off = new Set(db.prepare("SELECT date FROM plan_day WHERE phase IN ('off','exam')").all().map(r => r.date));
+  return d => restDays.includes(dowOf(d)) || hours[dowOf(d)] <= 0 || off.has(d);
+}
+
+// ---------- UWorld finish-by ----------
+export const FINISH_MIN_BEFORE = 14, FINISH_MAX_BEFORE = 21, FINISH_DEFAULT_BEFORE = 18, PACE_WINDOW_DAYS = 14;
+const finishWindow = exam => [addDays(exam, -FINISH_MAX_BEFORE), addDays(exam, -FINISH_MIN_BEFORE)];
+/** The stored date if it is still 14-21 days before the exam, else 18 days before (Jan 25 for a Feb 12 exam). */
+export function uworldFinishBy(db, exam = getProfile(db).exam_date) {
+  if (!iso(exam)) return null;
+  const stored = getSetting(db, 'uworld_finish_by'), [lo, hi] = finishWindow(exam);
+  return iso(stored) && stored >= lo && stored <= hi ? stored : addDays(exam, -FINISH_DEFAULT_BEFORE);
+}
+/** Questions per day needed to finish UWorld by the finish-by date, against the recent pace of new UWorld questions logged. */
+export function uworldPace(db, now = new Date()) {
+  const today = isoToday(now), finishBy = uworldFinishBy(db);
+  if (!finishBy) return { finish_by: null, status: 'unknown', warning: null, note: 'Set your exam date to get a UWorld finish-by date.' };
+  const bank = db.prepare("SELECT coalesce(sum(total_items),0) total, coalesce(sum(completed_items),0) done FROM resource WHERE lower(provider) LIKE 'uworld%' AND kind='qbank' AND total_items>0").get();
+  // one entry per question: the day it was first attempted
+  const firsts = db.prepare("SELECT min(a.attempted_at) at FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source='uworld' GROUP BY q.id").all()
+    .map(r => r.at.length === 10 ? r.at : isoToday(new Date(r.at.includes('T') ? r.at : r.at.replace(' ', 'T') + 'Z'))).filter(d => d <= today).sort();
+  const span = firsts.length ? Math.min(PACE_WINDOW_DAYS, Math.round((Date.parse(today) - Date.parse(firsts[0])) / 86400000) + 1) : PACE_WINDOW_DAYS;
+  const since = addDays(today, 1 - span), recent = firsts.filter(d => d >= since).length;
+  const base = { finish_by: finishBy, days_left: Math.max(0, Math.round((Date.parse(finishBy) - Date.parse(today)) / 86400000) + 1), recent_per_day: Math.round(recent / span * 10) / 10, recent_days: span };
+  if (!bank.total) return { ...base, status: 'unknown', warning: null, note: "Add UWorld's total question count under Resources to get a pace." };
+  const completed = Math.min(bank.total, Math.max(bank.done, firsts.length)); // the manual count or the logged questions, whichever is further along
+  const remaining = bank.total - completed;
+  const needed = base.days_left ? Math.ceil(remaining / base.days_left) : remaining;
+  const status = !remaining ? 'done' : !base.days_left ? 'past' : recent / span >= needed ? 'on_pace' : 'behind';
+  const warning = status === 'past' ? `UWorld finish-by date ${finishBy} has passed with ${remaining} questions left.`
+    : status === 'behind' ? `UWorld pace: ${needed} questions a day needed to finish ${remaining} by ${finishBy}; you have logged ${base.recent_per_day} a day over the last ${span} day${span > 1 ? 's' : ''}.` : null;
+  return { ...base, status, total: bank.total, completed, remaining, needed_per_day: needed, warning, note: null };
 }
 
 // ---------- priority ----------
@@ -135,7 +191,7 @@ export function reoptimizePlan(db, opts = {}) {
   const items = db.prepare('SELECT * FROM plan_item ORDER BY date, idx').all();
 
   const phaseOf = d => phases.find(p => d >= p.from && d <= p.to) || null;
-  const allowed = (d, c) => { if (c === 'life') return true; const p = phaseOf(d); return !p || !p.allow || p.allow.includes(c); };
+  const allowed = (d, c) => { if (c === 'life' || c === 'fl') return true; /* full-lengths follow their own calendar, whatever the phase */ const p = phaseOf(d); return !p || !p.allow || p.allow.includes(c); };
   const cap = {}, used = {}, dayList = [];
   for (let d = today; d <= end; d = addDays(d, 1)) {
     const rest = prof.rest_days.includes(dowOf(d)) || /^(off|exam)$/.test(dayRow[d]?.phase || '');
@@ -149,7 +205,11 @@ export function reoptimizePlan(db, opts = {}) {
     if (it.date >= today) return true;
     return rolloverEligible(it) || effectiveCat(it) === 'qpack';
   };
-  const cands = items.filter(isCandidate);
+  // Full-length sims (overdue ones too) go on the exam-counted calendar. One already logged within 2 days counts as taken.
+  const taken = takenFullLengths(db, today);
+  const wasTaken = d => d <= today && taken.some(t => Math.abs(Date.parse(t) - Date.parse(d)) <= 2 * 86400000);
+  const isOpenSim = it => exam && isSim(it) && !it.done_at && it.date < exam && (it.status !== 'dropped' || opts.includeDropped) && !wasTaken(it.date);
+  const cands = items.filter(it => isOpenSim(it) || (isCandidate(it) && !(exam && isSim(it))));
   const candIds = new Set(cands.map(c => c.id));
   // everything else on a budgeted day (done items, due reviews, pinned) uses up that day's time
   for (const it of items) if (!candIds.has(it.id) && it.date in used && it.status !== 'dropped' && it.cat !== 'life') used[it.date] += estMinutes(it);
@@ -158,21 +218,51 @@ export function reoptimizePlan(db, opts = {}) {
   const before = { open_items: cands.length, open_minutes: cands.reduce((a, c) => a + mins(c), 0),
     days_over_budget: dayList.filter(d => items.filter(i => i.date === d && i.status !== 'dropped' && i.cat !== 'life').reduce((a, i) => a + mins(i), 0) > cap[d]).length,
     overdue_items: cands.filter(c => c.date < today).length };
-  const order = cands.map(c => ({ it: c, overdue: c.date < today, ...prio(c, c.date < today) }))
+  const sims = cands.filter(c => exam && isSim(c));
+  const order = cands.filter(c => !sims.includes(c)).map(c => ({ it: c, overdue: c.date < today, ...prio(c, c.date < today) }))
     .sort((a, b) => b.score - a.score || a.it.date.localeCompare(b.it.date) || a.it.idx - b.it.idx);
 
   const placed = []; // {it, to, score, why}
   const dropped = [];
+  // Full-lengths first. Items of one day are one sitting. Third-party sittings come before AAMC ones, which take the last dates.
+  const typeOf = d => dayRow[d]?.type || '';
+  const sittings = [...new Set(sims.map(s => s.date))].map(date => {
+    const its = sims.filter(s => s.date === date);
+    return { date, its, aamc: its.some(i => /aamc/i.test(`${i.label} ${typeOf(i.orig_date || i.date)}`)) };
+  }).sort((a, b) => a.aamc - b.aamc || a.date.localeCompare(b.date));
+  const slots = fullLengthSlots({ examDate: exam, today, lastTaken: taken.at(-1), blocked: blockedDay(db, prof.rest_days, hours) });
+  const cut = Math.max(0, sittings.length - slots.length); // too many: the earliest third-party ones go
+  const flDates = new Set(taken);
+  sittings.forEach((s, i) => {
+    const to = i < cut ? null : slots[slots.length - sittings.length + i];
+    for (const it of s.its) {
+      const o = { it, overdue: it.date < today, ...prio(it, it.date < today) };
+      if (to) { used[to] += mins(it); placed.push({ ...o, to }); flDates.add(to); }
+      else dropped.push({ ...o, reason: 'no full-length date left: they are spaced 7 days apart, ending about a week before the exam' });
+    }
+  });
+  // the one or two days after a full-length: half the day is held for reviewing it, so fewer new questions land there
+  const reviewDays = new Set([...flDates].flatMap(f => reviewDates(f, { examDate: exam, restDays: prof.rest_days })).filter(d => d in used));
+  for (const d of reviewDays) used[d] += Math.max(0, Math.min(Math.round(cap[d] / 2), cap[d] - used[d]));
+
+  const finishBy = uworldFinishBy(db, exam);
+  let lateUworld = 0;
   for (const o of order) {
     const it = o.it, c = effectiveCat(it), est = mins(it);
     const from = it.date < today ? today : it.date;
     const latest = (c === 'qpack' && expiry && expiry < end) ? expiry : end;
     let to = null, anyAllowed = false;
-    for (let d = from; d <= latest && !to; d = addDays(d, 1)) {
-      if (!allowed(d, c) || cap[d] <= 0) continue;
-      anyAllowed = true;
-      if (used[d] + est <= cap[d] || used[d] === 0) to = d; // an item bigger than a whole day may take an empty day
-    }
+    const search = last => {
+      for (let d = from; d <= last && !to; d = addDays(d, 1)) {
+        if (!allowed(d, c) || cap[d] <= 0) continue;
+        anyAllowed = true;
+        if (used[d] + est <= cap[d] || used[d] === 0) to = d; // an item bigger than a whole day may take an empty day
+      }
+    };
+    // UWorld aims for the finish-by date first; only what cannot fit goes after it (and is warned about)
+    if (c === 'uworld' && finishBy && finishBy >= from) search(finishBy < latest ? finishBy : latest);
+    search(latest);
+    if (to && c === 'uworld' && finishBy && to > finishBy) lateUworld++;
     if (to) { used[to] += est; placed.push({ ...o, to }); }
     else dropped.push({ ...o, reason: anyAllowed ? (latest < end ? `no room before AAMC expiry ${expiry}` : 'no room left before the exam within the hours budget') : `${c} is not scheduled in any remaining phase` });
   }
@@ -192,17 +282,22 @@ export function reoptimizePlan(db, opts = {}) {
   const stillDropped = dropped.length - drops.length;
 
   const warnings = [];
-  const flAfter = expiry ? items.filter(i => i.cat === 'fl' && !i.done_at && i.status !== 'dropped' && i.date > expiry && (!exam || i.date < exam)) : [];
+  const newDate = new Map(placed.map(p => [p.it.id, p.to])), gone = new Set(dropped.map(d => d.it.id));
+  const flAfter = expiry ? items.filter(i => i.cat === 'fl' && !i.done_at && i.status !== 'dropped' && !gone.has(i.id) && (newDate.get(i.id) || i.date) > expiry && (!exam || i.date < exam)) : [];
   if (flAfter.length) warnings.push(`${flAfter.length} full-length item(s) are scheduled after the AAMC expiry ${expiry}.`);
   if (drops.length) warnings.push(`${drops.length} item(s) could not fit and were dropped (restorable: nothing is deleted).`);
 
-  const dayUse = dayList.map(d => ({ date: d, dow: DAY_NAMES[dowOf(d)], budget_minutes: cap[d], planned_minutes: used[d], phase: phaseOf(d)?.id || null })).filter(d => d.budget_minutes || d.planned_minutes);
+  if (lateUworld) warnings.push(`${lateUworld} UWorld item(s) could not fit before the finish-by date ${finishBy}.`);
+  const uworld = uworldPace(db, now);
+  if (uworld.warning) warnings.push(uworld.warning);
+
+  const dayUse = dayList.map(d => ({ date: d, dow: DAY_NAMES[dowOf(d)], budget_minutes: cap[d], planned_minutes: used[d], phase: phaseOf(d)?.id || null, review_day: reviewDays.has(d) })).filter(d => d.budget_minutes || d.planned_minutes);
   const summary = {
     dry_run: dryRun, today, exam_date: exam, horizon_end: end, hours, considered: cands.length,
     kept, moved: moves.length, rescheduled: moves.filter(m => m.action === 'rescheduled').length, restored: moves.filter(m => m.action === 'restored').length,
     dropped: drops.length, still_dropped: stillDropped,
     before, after: { open_items: placed.length, open_minutes: placed.reduce((a, p) => a + mins(p.it), 0), days_over_budget: dayList.filter(d => cap[d] > 0 && used[d] > cap[d]).length, overdue_items: 0 },
-    moves, drops, days: dayUse, notes: aamc.notes, warnings, phases,
+    moves, drops, days: dayUse, full_length_dates: slots, uworld, notes: aamc.notes, warnings, phases,
   };
   if (!dryRun) {
     tx(db, () => {

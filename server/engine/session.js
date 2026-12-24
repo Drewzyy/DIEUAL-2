@@ -9,7 +9,7 @@ import { dueMisses, getProfile, today } from './services.js';
 export const STAGES = ['anki', 'read', 'uworld', 'review', 'cars', 'other'];
 const STAGE_LABEL = { anki: 'Anki', read: 'Content', uworld: 'Timed practice', review: 'Review', cars: 'CARS', other: 'Other' };
 const STAGE_MIN = { anki: 30, read: 45, uworld: 60, review: 45, cars: 30, other: 30 };
-const TASK_STAGE = { anki: 'anki', missed_review: 'review', retrieval: 'review', retest: 'review', remediate: 'read', media: 'read', resource: 'uworld', diagnostic: 'uworld', full_length: 'uworld' };
+const TASK_STAGE = { anki: 'anki', missed_review: 'review', fl_review: 'review', retrieval: 'review', retest: 'review', remediate: 'read', media: 'read', resource: 'uworld', diagnostic: 'uworld', full_length: 'uworld' };
 export const stageOf = cat => (STAGES.includes(cat) ? cat : cat === 'content' ? 'read' : cat === 'blocks' || cat === 'qpack' ? 'uworld' : 'other');
 
 const SCRIPT = {

@@ -90,5 +90,5 @@ test('dry run reports the plan but writes nothing; too little time drops the low
   assert.ok(tight.dropped > 0);
   assert.equal(db.prepare("SELECT count(*) n FROM plan_item WHERE status='dropped'").get().n, tight.dropped);
   assert.equal(planToday(db, '/nonexistent', NOW).dropped_count, tight.dropped); // dropped items leave the checklist but stay stored
-  for (const d of tight.days) assert.ok(d.planned_minutes <= Math.max(d.budget_minutes, 60));
+  for (const d of tight.days) assert.ok(d.planned_minutes <= Math.max(d.budget_minutes, 60) || tight.full_length_dates.includes(d.date)); // a full-length is longer than any budget
 });

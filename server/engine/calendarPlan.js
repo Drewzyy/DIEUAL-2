@@ -39,13 +39,38 @@ export const CAT_ORDER = ['anki', 'uworld', 'review', 'cars', 'read', 'other'];
 export const CAT_MINUTES = { anki: 30, uworld: 60, review: 45, cars: 45, read: 60, other: 45 };
 const CAT_LABEL = { anki: 'Anki', uworld: 'Practice', review: 'Review', cars: 'CARS', read: 'Content', other: 'Study' };
 const catOf = c => (CAT_ORDER.includes(c) ? c : c === 'content' ? 'read' : c === 'blocks' ? 'uworld' : 'other');
-const TASK_CAT = { anki: 'anki', missed_review: 'review', retrieval: 'review', retest: 'review', media: 'read', remediate: 'read', resource: 'uworld', diagnostic: 'uworld' };
+const TASK_CAT = { anki: 'anki', fl_review: 'review', missed_review: 'review', retrieval: 'review', retest: 'review', media: 'read', remediate: 'read', resource: 'uworld', diagnostic: 'uworld' };
 export const FL_MINUTES = 450;
 
 const sha = s => crypto.createHash('sha1').update(s).digest('hex');
 const clip = (s, n) => (String(s).length > n ? String(s).slice(0, n - 1) + '…' : String(s));
 export const taskKey = (date, t) => `task:${date}:${t.kind}:${sha(`${t.concept_id ?? ''}|${t.title}`).slice(0, 8)}`;
 export const isExamDay = (day, examDate) => !!day && (/exam\s*day/i.test(day.type || '') || day.phase === 'exam' || (!!examDate && day.date === examDate));
+// ---- full-length calendar, counted back from the exam ----
+export const FL_GAPS = [7, 8, 9, 10];           // days between full-lengths, tried in order (rest days push to the next one)
+export const FL_MIN_AFTER_TAKEN = 6;            // a new one is not placed sooner than this after one already taken
+/** Ascending full-length dates from today to the exam: the last about 7 days before it, earlier ones 7-10 days apart.
+ *  Counted from the exam date, so the dates stay put from one day to the next. blocked(date) marks rest/off days. */
+export function fullLengthSlots({ examDate, today, lastTaken = null, blocked = () => false }) {
+  if (!examDate) return [];
+  let min = today;
+  if (lastTaken && addDays(lastTaken, FL_MIN_AFTER_TAKEN) > min) min = addDays(lastTaken, FL_MIN_AFTER_TAKEN);
+  const out = [];
+  let d = [7, 8, 6, 9, 10].map(n => addDays(examDate, -n)).find(x => !blocked(x));
+  while (d && d >= min) {
+    out.unshift(d);
+    const from = d;
+    d = FL_GAPS.map(n => addDays(from, -n)).find(x => !blocked(x));
+  }
+  return out;
+}
+/** The one or two review days after a full-length: the next two days, minus rest days and anything on/after the exam. */
+export function reviewDates(flDate, { examDate = null, restDays = [] } = {}) {
+  return [1, 2].map(n => addDays(flDate, n)).filter(d => !restDays.includes(dowOf(d)) && (!examDate || d < examDate));
+}
+/** The full-length (most recent first) that `date` is a review day for, or null. */
+export const reviewedExamOn = (date, flDates, opts) => [...flDates].sort().reverse().find(f => reviewDates(f, opts).includes(date)) || null;
+
 export const isOffDay = day => !!day && /\boff\b/i.test(day.type || '');
 
 export function eventHash(e) { return sha(JSON.stringify([e.summary, e.start, e.end, !!e.allDay, e.done ? 1 : 0])).slice(0, 16); }
@@ -80,9 +105,12 @@ export function planDay(day, ctx) {
   const winStart = absMin(date, toMin(st.start)), winEnd = absMin(date, toMin(st.end));
   const real = (day.items || []).filter(i => i.cat !== 'life');
   const fl = real.filter(i => i.cat === 'fl');
-  if (fl.length) { // full-length day: one long block, nothing else competes with it
-    const done = fl.every(i => i.done);
-    out.blocks.push(mk(`fl:${date}`, day.type && !/^phase/i.test(day.type) ? day.type : 'Full-length practice exam', winStart, winStart + FL_MINUTES, done, 'fl'));
+  const flTask = (day.tasks || []).find(t => t.kind === 'full_length');
+  if (fl.length || flTask) { // full-length day: one long block, nothing else competes with it
+    const done = fl.length ? fl.every(i => i.done) : !!flTask.done;
+    const simName = /\bsim\b|full.?length|\bfl\b/i; // a re-planned exam can land on an ordinary study day, so its own name comes first
+    const title = [fl[0]?.label, day.type].find(x => x && simName.test(x)) || 'Full-length practice exam';
+    out.blocks.push(mk(`fl:${date}`, title, winStart, winStart + FL_MINUTES, done, 'fl'));
     out.reason = 'full-length day'; return out;
   }
 
@@ -93,6 +121,11 @@ export function planDay(day, ctx) {
   (day.rollovers || []).forEach((i, n) => work.push({ key: `plan:${i.uid}`, label: `${i.label} (carried over)`, cat: catOf(i.cat), min: CAT_MINUTES[catOf(i.cat)], done: false, ord: 1000 + n }));
   (day.tasks || []).forEach((t, n) => { const cat = TASK_CAT[t.kind]; if (!cat || (cat === 'anki' && hasPlanAnki)) return;
     work.push({ key: taskKey(date, t), label: t.title, cat, min: Math.max(10, Math.round(+t.minutes || CAT_MINUTES[cat])), done: !!t.done, ord: 2000 + n }); });
+  // review day after a full-length: review that exam, and halve new questions
+  const reviewTask = (day.tasks || []).some(t => t.kind === 'fl_review');
+  if (day.reviewOf && !reviewTask) work.push({ key: taskKey(date, { kind: 'fl_review', title: day.reviewOf }), label: `Full-length from ${day.reviewOf}`, cat: 'review', min: 120, done: false, ord: -1 });
+  const reviewDay = !!day.reviewOf || reviewTask;
+  if (reviewDay) for (const w of work) if (w.cat === 'uworld') w.min = Math.ceil(w.min / 2);
   work.sort((a, b) => CAT_ORDER.indexOf(a.cat) - CAT_ORDER.indexOf(b.cat) || a.ord - b.ord);
   if (!work.length) { out.reason = 'nothing planned'; return out; }
 

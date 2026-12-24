@@ -337,3 +337,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.61: fixed the flaky e2e session-list step (checkbox locator re-resolved to the next row after a check). 9 of 10 e2e runs passed after the fix.
 - 0.15.62: misses stay in a due queue until diagnosed or reviewed Yes (no 3-day cutoff); app reviews and re-tests capped at the day before the exam; imported answers resolve misses, get re-tests, and correct imports stay out of review; three Review UI fixes (tune-up notes kept, topic link form kept, stuck box after already-finished); scripts/bump.sh.
 - 0.15.63: One-tap concept tag on untagged due misses; topic-level re-test, resolve and mastery fallback
+- 0.15.64: Full-lengths counted back from exam (AAMC last), review days after each FL, UWorld finish-by date with pace warning

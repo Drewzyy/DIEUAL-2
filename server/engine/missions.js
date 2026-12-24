@@ -1,6 +1,8 @@
 // Daily mission planner. Candidates come only from stored data; each task carries its reason.
 import { tx } from '../db.js';
-import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp } from './services.js';
+import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, sourceForProvider } from './services.js';
+import { takenFullLengths, plannedFullLengths, blockedDay, uworldPace } from './planReopt.js';
+import { fullLengthSlots, reviewedExamOn, reviewDates, addDays } from './calendarPlan.js';
 import { ankiSummary } from './anki.js';
 import { getArsenal, preferredResource } from './arsenal.js';
 import { mediaCandidate } from './media.js';
@@ -18,7 +20,10 @@ export function buildCandidates(db, now = new Date()) {
       reason: `${anki.due_today} cards due per last Anki sync${anki.avg_seconds ? `; your average is ${anki.avg_seconds.toFixed(1)}s/card` : ''}. Skipping reviews compounds tomorrow's load.` });
   }
 
-  const open = dueMisses(db).items;
+  // review day after a full-length: that exam's questions come first and new-question load drops
+  const review = fullLengthReview(db, now, p);
+  if (review) c.push(review.task);
+  const open = dueMisses(db).items.filter(m => !review?.attemptIds.has(m.attempt_id));
   if (open.length) {
     const n = Math.min(open.length, 6);
     c.push({ kind: 'missed_review', priority: 1, title: `Diagnose ${n} unreviewed missed question${n > 1 ? 's' : ''}`,
@@ -70,7 +75,15 @@ export function buildCandidates(db, now = new Date()) {
   // A second source for the weakest concept that has a library entry (priority 3: only fills time left over).
   const mc = mediaCandidate(db, now); if (mc) c.push(mc);
 
-  for (const r of listResources(db, now)) if (r.per_day_needed && !r.expired && r.kind === 'qbank') c.push({
+  // UWorld is paced to its finish-by date (which replaces the access-expiry pace for UWorld)
+  const uw = uworldPace(db, now);
+  if (uw.remaining > 0) {
+    const n = Math.min(uw.needed_per_day, 80); // never ask for more than 80 in one day; the warning still gives the real number
+    c.push({ kind: 'resource', priority: uw.warning ? 1 : 3, title: `UWorld: ${n} questions`, minutes: Math.round(n * 3.1), question_count: n, resource: 'UWorld', trim: true,
+      objective: `Finish UWorld by ${uw.finish_by}`, success_criteria: 'Log each attempt with confidence; send misses to review',
+      reason: uw.warning || `${uw.remaining} left; ${uw.needed_per_day} a day finishes by ${uw.finish_by}.` });
+  }
+  for (const r of listResources(db, now)) if (r.per_day_needed && !r.expired && r.kind === 'qbank' && !(uw.remaining != null && /^uworld/i.test(r.provider) && r.total_items > 0)) c.push({
     kind: 'resource', priority: r.expiring_soon ? 1 : 3, title: `${r.provider}: ${r.per_day_needed} questions`,
     minutes: Math.round(r.per_day_needed * 1.6 + r.per_day_needed * 1.5), question_count: r.per_day_needed, resource: `${r.provider} ${r.name}`,
     objective: 'Stay on pace to finish before access expires', success_criteria: 'Log each attempt with confidence; send misses to review',
@@ -84,19 +97,57 @@ export function buildCandidates(db, now = new Date()) {
       objective: 'Finish what your plan still has in this resource while you have access', success_criteria: 'Planned tasks for this resource checked off',
       reason: `Access ends ${g.expires_on} (${g.days_left} days); ${left} planned task${left > 1 ? 's' : ''} still unfinished.` });
   }
-  const traj = examTrajectory(db);
-  const lastFL = traj.exams.at(-1)?.taken_on;
-  if (daysToExam != null && daysToExam > 7 && (!lastFL || daysBetween(lastFL, today(now)) >= 14) && [0, 6].includes(now.getDay()))
-    c.push({ kind: 'full_length', priority: 2, title: 'Full-length practice exam', minutes: 450, resource: 'AAMC or third-party FL',
-      objective: 'Measure under test conditions', success_criteria: 'Complete all four sections in one sitting and log scores',
-      reason: lastFL ? `Last full-length was ${lastFL}; ${daysToExam} days to the exam.` : `No full-length logged yet; a baseline is needed to plan the remaining ${daysToExam} days.` });
+  // Full-lengths: on the plan's date, or on a date counted back from the exam (about 7 days before it, then every 7-10 days).
+  if (daysToExam != null && daysToExam > 0 && !review) {
+    const t = today(now), taken = takenFullLengths(db, t), planned = plannedFullLengths(db, p.exam_date);
+    const slots = fullLengthSlots({ examDate: p.exam_date, today: t, lastTaken: taken.at(-1), blocked: blockedDay(db, p.rest_days) });
+    const nearPlanned = planned.some(d => d > t && d <= addDays(t, 6));
+    if (!taken.includes(t) && (planned.includes(t) || (slots.includes(t) && !nearPlanned))) {
+      const lastFL = examTrajectory(db).exams.at(-1)?.taken_on;
+      c.push({ kind: 'full_length', priority: 0, title: 'Full-length practice exam', minutes: 450, resource: 'AAMC or third-party FL',
+        objective: 'Measure under test conditions', success_criteria: 'Complete all four sections in one sitting and log scores',
+        reason: `${lastFL ? `Last full-length was ${lastFL}; ` : 'No full-length score logged yet; '}${daysToExam} days to the exam. Dates counted back from it: ${slots.join(', ') || 'none left'}. Save AAMC exams for the last ones.` });
+    }
+  }
+  if (review) { // lighter new-question load: no baseline or rebuild sets, and question-bank targets halved
+    for (let i = c.length - 1; i >= 0; i--) {
+      const x = c[i];
+      if (x.kind === 'remediate') c.splice(i, 1);
+      else if (x.kind === 'resource') c[i] = { ...x, minutes: Math.ceil(x.minutes / 2), question_count: x.question_count && Math.ceil(x.question_count / 2),
+        title: x.question_count ? x.title.replace(/\d+ questions/, `${Math.ceil(x.question_count / 2)} questions`) : x.title, reason: `${x.reason} Halved: today is a full-length review day.` };
+    }
+  }
 
   const attempts = db.prepare('SELECT count(*) n FROM question_attempt').get().n;
-  if (attempts < 20) c.push({ kind: 'diagnostic', priority: 1, title: 'Build your baseline: log practice questions',
+  if (attempts < 20 && !review) c.push({ kind: 'diagnostic', priority: 1, title: 'Build your baseline: log practice questions',
     minutes: 60, question_count: 20, resource: preferredResource(db, null, now) || 'Any qbank you own',
     objective: 'Give the engine enough data to find weaknesses', success_criteria: '20 attempts logged with confidence and concept',
     reason: `Only ${attempts} attempts logged. Recommendations stay generic until there is real performance data.` });
   return { candidates: c, profile: p, daysToExam };
+}
+
+/** On a day after a full-length: the review task for that exam's logged questions, split over the review days left. */
+export function fullLengthReview(db, now = new Date(), p = getProfile(db)) {
+  const t = today(now), opts = { examDate: p.exam_date, restDays: p.rest_days };
+  const date = reviewedExamOn(t, takenFullLengths(db, t), opts);
+  if (!date) return null;
+  const exam = db.prepare('SELECT name, provider FROM exam WHERE substr(taken_on,1,10)=? ORDER BY id DESC').get(date);
+  const name = exam?.name || (exam ? `${exam.provider} full-length` : 'full-length');
+  // the app does not link questions to an exam, so "that exam's questions" = those logged with its date (from its provider when known)
+  const src = sourceForProvider(exam?.provider);
+  const rows = db.prepare("SELECT a.id, a.attempted_at, q.source FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source != 'generated'").all()
+    .filter(r => (src ? r.source === src : r.source !== 'uworld') && (r.attempted_at.length === 10 ? r.attempted_at
+      : today(new Date(r.attempted_at.includes('T') ? r.attempted_at : r.attempted_at.replace(' ', 'T') + 'Z'))) === date);
+  const attemptIds = new Set(rows.map(r => r.id));
+  const open = dueMisses(db).items.filter(m => attemptIds.has(m.attempt_id)).length;
+  const daysLeft = reviewDates(date, opts).filter(d => d >= t).length;
+  const n = Math.ceil(open / daysLeft);
+  const [title, minutes, count, done] = !rows.length ? [`Review your ${date} ${name}: log its questions first`, 180, null, 'Every missed and guessed question is logged and diagnosed']
+    : open ? [`Review ${name} (${date}): ${n} missed or guessed question${n > 1 ? 's' : ''}`, Math.max(30, n * 6), n, 'Each has why-wrong and the corrected understanding']
+      : [`Review ${name} (${date}): second pass`, 60, rows.length, 'Misses are diagnosed; re-read the takeaways and check the lucky or slow correct answers'];
+  return { date, attemptIds, task: { kind: 'fl_review', priority: 0, title, minutes, question_count: count, resource: 'Past problems', trim: true,
+    objective: 'Turn the full-length into corrections before adding new material', success_criteria: done,
+    reason: `You took ${name} on ${date}. ${rows.length ? `${rows.length} question${rows.length > 1 ? 's' : ''} logged from that day, ${open} still to diagnose.` : 'No questions from that day are logged yet.'}` } };
 }
 
 export const RETEST_AFTER_DAYS = 7, RETEST_MIN_GAP_DAYS = 5, RETEST_LOOKBACK_DAYS = 45;
@@ -145,12 +196,18 @@ export function generateMission(db, now = new Date(), { force = false } = {}) {
   if (existing && !force) return getMission(db, date);
   const { candidates, profile } = buildCandidates(db, now);
   const rest = profile.rest_days.includes(now.getDay());
-  let budget = rest ? 0 : Math.round((profile.daily_hours || 0) * 60);
+  const daily = rest ? 0 : Math.round((profile.daily_hours || 0) * 60);
+  let budget = daily;
   candidates.sort((a, b) => a.priority - b.priority);
   const chosen = [];
   for (const t of candidates) {
     if (rest) break;
-    if (t.minutes <= budget || (t.kind === 'anki' && budget > 0)) { chosen.push(t); budget -= t.minutes; }
+    // a full-length is longer than a study day; anki always fits; review and UWorld-pace tasks shrink to the time left
+    if (t.minutes <= budget || (t.kind === 'full_length' && daily > 0) || (t.kind === 'anki' && daily > 0)) { chosen.push(t); budget -= t.minutes; }
+    else if (t.trim && budget >= 30) {
+      const count = t.question_count && Math.max(1, Math.floor(t.question_count * budget / t.minutes));
+      chosen.push({ ...t, minutes: budget, question_count: count, title: t.kind === 'resource' ? `UWorld: ${count} questions` : t.title }); budget = 0;
+    }
   }
   return tx(db, () => {
     // preserve completion state for tasks already done today when regenerating

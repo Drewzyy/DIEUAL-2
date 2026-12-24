@@ -9,8 +9,9 @@ import { getMeta, setMeta, tx } from '../db.js';
 import { getProfile, today as isoToday } from './services.js';
 import { getMission } from './missions.js';
 import { rolloverEligible } from './plan.js';
+import { takenFullLengths, plannedFullLengths } from './planReopt.js';
 import { deviceInfo } from './sync.js';
-import { CALENDAR_NAME, DEFAULT_SETTINGS, normalizeSettings, planRange, diffPlan, assertSafeOps, markerOf, absMin, addDays, fmtNaive } from './calendarPlan.js';
+import { CALENDAR_NAME, DEFAULT_SETTINGS, normalizeSettings, reviewedExamOn, planRange, diffPlan, assertSafeOps, markerOf, absMin, addDays, fmtNaive } from './calendarPlan.js';
 
 /** claude.ai connectors appear to Claude Code as mcp__claude_ai_<Connector name>__<tool>. */
 export const TOOL_PREFIX = 'mcp__claude_ai_Google_Calendar__';
@@ -63,10 +64,11 @@ const naiveNow = (d = new Date()) => fmtNaive(absMin(isoToday(d), d.getHours() *
 
 function collectDays(db, today, horizon) {
   const days = [], getTasks = date => getMission(db, date)?.tasks || [];
+  const p = getProfile(db), flDates = [...takenFullLengths(db, today), ...plannedFullLengths(db, p.exam_date).filter(d => d >= today)];
   for (let n = 0; n < horizon; n++) {
     const date = addDays(today, n), day = db.prepare('SELECT * FROM plan_day WHERE date=?').get(date); if (!day) continue;
     const items = db.prepare(`SELECT uid,label,cat,done_at FROM plan_item WHERE date=? AND status IS NOT 'dropped' ORDER BY idx`).all(date).map(i => ({ ...i, done: !!i.done_at }));
-    const d = { date, type: day.type, phase: day.phase, items, rollovers: [], tasks: [] };
+    const d = { date, type: day.type, phase: day.phase, items, rollovers: [], tasks: [], reviewOf: reviewedExamOn(date, flDates, { examDate: p.exam_date, restDays: p.rest_days }) };
     if (n === 0) {
       d.rollovers = db.prepare(`SELECT uid,label,cat,date,done_at FROM plan_item WHERE date < ? AND done_at IS NULL AND status IS NOT 'dropped' ORDER BY date, idx`).all(date).filter(rolloverEligible);
       d.tasks = getTasks(date).map(x => ({ id: x.id, kind: x.kind, title: x.title, minutes: x.minutes, done: !!x.done, concept_id: x.concept_id }));
