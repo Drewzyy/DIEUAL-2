@@ -96,11 +96,23 @@ test('UWorld finish-by: 18 days before the exam by default, limited to 14-21, wi
   S.saveResource(db, { provider: 'UWorld', name: 'QBank', total_items: 200, completed_items: 90 });
   for (let i = 0; i < 4; i++) miss(db, 'uworld', `2027-01-1${3 + i}`);
   const p = uworldPace(db, at('2027-01-16'));
-  assert.deepEqual([p.remaining, p.days_left, p.needed_per_day, p.recent_days, p.recent_per_day, p.status], [110, 10, 11, 4, 1, 'behind']);
+  assert.deepEqual([p.remaining, p.days_left, p.needed_per_day, p.recent_days, p.recent_per_day, p.status], [110, 10, 11, 16, 5.6, 'behind']);
   assert.match(p.warning, /11 questions a day/);
   const task = generateMission(db, at('2027-01-16')).tasks.find(t => t.resource === 'UWorld');
   assert.equal(task.question_count, 11);
   assert.ok(reoptimizePlan(db, { now: at('2027-01-16'), dryRun: true }).warnings.some(w => /UWorld pace/.test(w)));
   S.bumpResource(db, 1, 110);
   assert.equal(uworldPace(db, at('2027-01-16')).status, 'done');
+});
+
+test('UWorld pace before the UWorld phase: start date and rate from then, no verdict; manual count counts after', () => {
+  const db = build([], { from: '2026-12-24' });
+  S.saveResource(db, { provider: 'UWorld', name: 'QBank', total_items: 260 });
+  const p = uworldPace(db, at('2026-12-24'));
+  assert.deepEqual([p.status, p.warning, p.starts, p.days_left, p.needed_per_day], ['not_started', null, '2027-01-01', 25, 11]);
+  assert.match(p.note, /^UWorld starts 2027-01-01: 11 questions a day/);
+  assert.match(generateMission(db, at('2026-12-24')).tasks.find(t => t.resource === 'UWorld').reason, /^UWorld starts 2027-01-01/);
+  S.bumpResource(db, 1, 120);
+  const q = uworldPace(db, at('2027-01-10'));
+  assert.deepEqual([q.recent_per_day, q.recent_source, q.needed_per_day, q.status, q.warning], [12, 'manual', 9, 'on_pace', null]);
 });

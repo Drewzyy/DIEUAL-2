@@ -460,7 +460,7 @@ VIEWS.plan = async () => {
   const uw = st.uworld || {};
   const finish = h('input', { type: 'date', value: uw.finish_by || '', 'data-testid': 'uworld-finish-by', disabled: !uw.finish_by, onchange: async e => {
     try { await api('/plan/settings', { method: 'PUT', body: { uworld_finish_by: e.target.value } }); go('plan'); } catch (er) { fail(er); } } });
-  const paceText = uw.warning || uw.note || (uw.status === 'done' ? 'UWorld is finished.' : `On pace: ${uw.needed_per_day} questions a day needed, ${uw.recent_per_day} a day logged over the last ${uw.recent_days} days.`);
+  const paceText = uw.warning || uw.note || (uw.status === 'done' ? 'UWorld is finished.' : `On pace: ${uw.needed_per_day} questions a day needed, ${uw.recent_per_day} a day ${uw.recent_source === 'manual' ? 'averaged' : 'logged'} over the last ${uw.recent_days} days.`);
   const render = r => out.replaceChildren(...[
     h('p', {}, `${r.moved} moved (${r.rescheduled} rescheduled, ${r.restored} restored), ${r.kept} kept, ${r.dropped} dropped. Days over budget: ${r.before?.days_over_budget ?? '?'} → ${r.after?.days_over_budget ?? '?'}.`),
     ...(r.warnings || []).map(w => h('p', { class: 'bad' }, w)),

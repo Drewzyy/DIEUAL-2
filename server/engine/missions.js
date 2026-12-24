@@ -81,7 +81,7 @@ export function buildCandidates(db, now = new Date()) {
     const n = Math.min(uw.needed_per_day, 80); // never ask for more than 80 in one day; the warning still gives the real number
     c.push({ kind: 'resource', priority: uw.warning ? 1 : 3, title: `UWorld: ${n} questions`, minutes: Math.round(n * 3.1), question_count: n, resource: 'UWorld', trim: true,
       objective: `Finish UWorld by ${uw.finish_by}`, success_criteria: 'Log each attempt with confidence; send misses to review',
-      reason: uw.warning || `${uw.remaining} left; ${uw.needed_per_day} a day finishes by ${uw.finish_by}.` });
+      reason: uw.warning || uw.note || `${uw.remaining} left; ${uw.needed_per_day} a day finishes by ${uw.finish_by}.` });
   }
   for (const r of listResources(db, now)) if (r.per_day_needed && !r.expired && r.kind === 'qbank' && !(uw.remaining != null && /^uworld/i.test(r.provider) && r.total_items > 0)) c.push({
     kind: 'resource', priority: r.expiring_soon ? 1 : 3, title: `${r.provider}: ${r.per_day_needed} questions`,

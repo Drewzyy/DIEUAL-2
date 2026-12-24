@@ -131,25 +131,37 @@ export function uworldFinishBy(db, exam = getProfile(db).exam_date) {
   const stored = getSetting(db, 'uworld_finish_by'), [lo, hi] = finishWindow(exam);
   return iso(stored) && stored >= lo && stored <= hi ? stored : addDays(exam, -FINISH_DEFAULT_BEFORE);
 }
-/** Questions per day needed to finish UWorld by the finish-by date, against the recent pace of new UWorld questions logged. */
+/** Questions per day needed to finish UWorld by the finish-by date, against the recent pace (new UWorld questions logged, or the manual count).
+ *  Before the plan's UWorld phase starts there is no verdict: the rate is counted from that start date. */
 export function uworldPace(db, now = new Date()) {
   const today = isoToday(now), finishBy = uworldFinishBy(db);
   if (!finishBy) return { finish_by: null, status: 'unknown', warning: null, note: 'Set your exam date to get a UWorld finish-by date.' };
-  const bank = db.prepare("SELECT coalesce(sum(total_items),0) total, coalesce(sum(completed_items),0) done FROM resource WHERE lower(provider) LIKE 'uworld%' AND kind='qbank' AND total_items>0").get();
+  const bank = db.prepare("SELECT coalesce(sum(total_items),0) total, coalesce(sum(completed_items),0) done, min(start_date) start FROM resource WHERE lower(provider) LIKE 'uworld%' AND kind='qbank' AND total_items>0").get();
   // one entry per question: the day it was first attempted
   const firsts = db.prepare("SELECT min(a.attempted_at) at FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source='uworld' GROUP BY q.id").all()
     .map(r => r.at.length === 10 ? r.at : isoToday(new Date(r.at.includes('T') ? r.at : r.at.replace(' ', 'T') + 'Z'))).filter(d => d <= today).sort();
-  const span = firsts.length ? Math.min(PACE_WINDOW_DAYS, Math.round((Date.parse(today) - Date.parse(firsts[0])) / 86400000) + 1) : PACE_WINDOW_DAYS;
-  const since = addDays(today, 1 - span), recent = firsts.filter(d => d >= since).length;
-  const base = { finish_by: finishBy, days_left: Math.max(0, Math.round((Date.parse(finishBy) - Date.parse(today)) / 86400000) + 1), recent_per_day: Math.round(recent / span * 10) / 10, recent_days: span };
-  if (!bank.total) return { ...base, status: 'unknown', warning: null, note: "Add UWorld's total question count under Resources to get a pace." };
+  const daysTo = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1; // inclusive
+  const starts = getPlanPhases(db).filter(p => p.allow?.includes('uworld')).map(p => p.from).sort()[0] || null;
+  const notStarted = !!starts && today < starts && starts <= finishBy;
+  const paceFrom = firsts[0] || (starts && starts <= today ? starts : null);
+  let span = paceFrom ? Math.min(PACE_WINDOW_DAYS, daysTo(paceFrom, today)) : PACE_WINDOW_DAYS;
+  const since = addDays(today, 1 - span);
+  let rate = firsts.filter(d => d >= since).length / span, source = 'logged';
+  // The manual count has no per-day history, so it counts as an average since the resource's start date (else the UWorld phase start).
+  const manualFrom = bank.start || starts;
+  if (bank.done && manualFrom && manualFrom <= today && bank.done / daysTo(manualFrom, today) > rate) {
+    span = daysTo(manualFrom, today); rate = bank.done / span; source = 'manual';
+  }
+  const base = { finish_by: finishBy, starts, days_left: Math.max(0, daysTo(notStarted ? starts : today, finishBy)), recent_per_day: Math.round(rate * 10) / 10, recent_days: span, recent_source: source };
+  if (!bank.total) return { ...base, status: notStarted ? 'not_started' : 'unknown', warning: null, note: `${notStarted ? `UWorld starts ${starts}. ` : ''}Add UWorld's total question count under Resources to get a pace.` };
   const completed = Math.min(bank.total, Math.max(bank.done, firsts.length)); // the manual count or the logged questions, whichever is further along
   const remaining = bank.total - completed;
   const needed = base.days_left ? Math.ceil(remaining / base.days_left) : remaining;
-  const status = !remaining ? 'done' : !base.days_left ? 'past' : recent / span >= needed ? 'on_pace' : 'behind';
+  const status = !remaining ? 'done' : !base.days_left ? 'past' : notStarted ? 'not_started' : rate >= needed ? 'on_pace' : 'behind';
   const warning = status === 'past' ? `UWorld finish-by date ${finishBy} has passed with ${remaining} questions left.`
-    : status === 'behind' ? `UWorld pace: ${needed} questions a day needed to finish ${remaining} by ${finishBy}; you have logged ${base.recent_per_day} a day over the last ${span} day${span > 1 ? 's' : ''}.` : null;
-  return { ...base, status, total: bank.total, completed, remaining, needed_per_day: needed, warning, note: null };
+    : status === 'behind' ? `UWorld pace: ${needed} questions a day needed to finish ${remaining} by ${finishBy}; you have ${source === 'manual' ? 'averaged' : 'logged'} ${base.recent_per_day} a day over the last ${span} day${span > 1 ? 's' : ''}.` : null;
+  const note = status === 'not_started' ? `UWorld starts ${starts}: ${needed} questions a day needed from then to finish ${remaining} by ${finishBy}.` : null;
+  return { ...base, status, total: bank.total, completed, remaining, needed_per_day: needed, warning, note };
 }
 
 // ---------- priority ----------
