@@ -108,7 +108,7 @@ export const TOOLS = {
   today_session: { kind: 'read', desc: "Today's session: plan items, mission tasks (with ids).", run: e => buildSession(e.db, e.vaultDir) },
   mission: { kind: 'read', desc: "Today's mission tasks with ids.", run: e => getMission(e.db, S.today()) || generateMission(e.db) },
   plan_today: { kind: 'read', desc: "Today's plan items with ids.", run: e => planToday(e.db, e.vaultDir) },
-  missed_queue: { kind: 'read', desc: 'Missed questions waiting for review (ids, source, concept).', run: e => S.listMissed(e.db, { archived: false }) },
+  missed_queue: { kind: 'read', desc: 'Missed questions waiting for review (ids, source, concept).', run: e => S.dueMisses(e.db).items },
   resources: { kind: 'read', desc: 'Qbanks and books with progress.', run: e => S.listResources(e.db) },
   anki_summary: { kind: 'read', desc: 'Anki counts from the last sync, plus live_snapshot from the add-on (current deck, per-deck due, totals, today).', run: e => ({ ...ankiSummary(e.db), live_snapshot: ankiSnapshotForTutor(e.db) }) },
   vault_search: { kind: 'read', desc: 'Search vault notes. args: {q}', run: (e, a) => searchVault(e.db, str(a.q, 'q', 200), 8) },
@@ -155,7 +155,7 @@ export const TOOLS = {
   review_missed: { kind: 'write', desc: 'Fill in a missed-question review. args: {id, why_wrong?, corrected_understanding?, takeaway?, testing_what?, path_to_correct?}',
     check: a => { const o = { id: int(a.id, 'id') }; for (const k of ['testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'mindset']) if (typeof a[k] === 'string') o[k] = a[k].slice(0, 4000); return o; },
     run: (e, { id, ...b }) => S.reviewMissed(e.db, id, b) },
-  archive_old_missed: { kind: 'write', desc: 'Archive missed questions older than 3 days.', check: () => ({}), run: e => S.archiveOldMissed(e.db) },
+  archive_old_missed: { kind: 'write', desc: 'Archive question-review entries older than 3 days. Misses still due stay in the queue.', check: () => ({}), run: e => S.archiveOldMissed(e.db) },
   add_anki_card: { kind: 'write', desc: 'Add a new Anki card (new cards only, scheduling untouched). args: {front, back} or {text} for cloze, optional tags',
     check: a => a.text ? { type: 'cloze', text: str(a.text, 'text'), tags: Array.isArray(a.tags) ? a.tags.slice(0, 10).map(String) : [] }
       : { type: 'basic', front: str(a.front, 'front'), back: str(a.back, 'back'), tags: Array.isArray(a.tags) ? a.tags.slice(0, 10).map(String) : [] },

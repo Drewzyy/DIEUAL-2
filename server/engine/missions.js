@@ -1,6 +1,6 @@
 // Daily mission planner. Candidates come only from stored data; each task carries its reason.
 import { tx } from '../db.js';
-import { getProfile, listResources, listMissed, conceptMastery, examTrajectory, today, daysBetween, awardXp } from './services.js';
+import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, examTrajectory, today, daysBetween, awardXp } from './services.js';
 import { ankiSummary } from './anki.js';
 import { getArsenal, preferredResource } from './arsenal.js';
 import { mediaCandidate } from './media.js';
@@ -18,7 +18,7 @@ export function buildCandidates(db, now = new Date()) {
       reason: `${anki.due_today} cards due per last Anki sync${anki.avg_seconds ? `; your average is ${anki.avg_seconds.toFixed(1)}s/card` : ''}. Skipping reviews compounds tomorrow's load.` });
   }
 
-  const open = listMissed(db, { status: 'open' }).filter(m => m.kind !== 'correct');
+  const open = dueMisses(db).items;
   if (open.length) {
     const n = Math.min(open.length, 6);
     c.push({ kind: 'missed_review', priority: 1, title: `Diagnose ${n} unreviewed missed question${n > 1 ? 's' : ''}`,
@@ -33,7 +33,8 @@ export function buildCandidates(db, now = new Date()) {
   for (const m of due) c.push({ kind: 'retrieval', priority: 2, concept_id: m.id, title: `Retrieval check: ${m.name}`,
     minutes: 12, question_count: 5, resource: (r => r ? `${r} (tag this concept), or generated questions` : 'Generated questions or your qbank (tag this concept)')(preferredResource(db, m.section, now)),
     objective: 'Answer without notes first, then check', success_criteria: '4/5 correct with confidence ≥ 3',
-    reason: `Estimated recall has decayed to ${Math.round((m.retrievability ?? 0) * 100)}% since ${m.last_review?.slice(0, 10)}; reviewing at this point strengthens memory most.` });
+    reason: m.due_capped ? `Last check before your exam. Estimated recall is ${Math.round((m.retrievability ?? 0) * 100)}% since ${m.last_review?.slice(0, 10)}.`
+      : `Estimated recall has decayed to ${Math.round((m.retrievability ?? 0) * 100)}% since ${m.last_review?.slice(0, 10)}; reviewing at this point strengthens memory most.` });
 
   const weak = mastery.filter(m => m.n >= 3 && m.accuracy_smoothed < 0.6 && !due.find(d => d.id === m.id))
     .sort((a, b) => a.accuracy_smoothed - b.accuracy_smoothed).slice(0, 2);
@@ -85,23 +86,36 @@ export function buildCandidates(db, now = new Date()) {
 }
 
 export const RETEST_AFTER_DAYS = 7, RETEST_MIN_GAP_DAYS = 5, RETEST_LOOKBACK_DAYS = 45;
-/** Concepts with a high-confidence miss that is due for its ~1 week re-test and has not been practiced since. At most 3, oldest first. */
+/** Concepts with a high-confidence miss that is due for its ~1 week re-test and has not been practiced since. At most 3, oldest first.
+ *  Imported misses with no confidence count too, after the confident ones. Never later than the day before the exam; none from exam day on. */
 export function retestCandidates(db, now = new Date()) {
+  const exam = getProfile(db).exam_date, cap = lastReviewDay(exam);
+  if (cap && today(now) >= exam) return [];
+  const lastChance = cap != null && today(now) >= cap; // misses too recent for the 7-day wait come forward to this day
   const dueBy = new Date(now - RETEST_AFTER_DAYS * 86400000).toISOString(), floor = new Date(now - RETEST_LOOKBACK_DAYS * 86400000).toISOString();
-  const rows = db.prepare(`SELECT q.concept_id, c.name, t.section, a.attempted_at, a.confidence FROM question_attempt a JOIN question_record q ON q.id=a.question_id
+  const rows = db.prepare(`SELECT q.concept_id, q.external_id, c.name, t.section, a.attempted_at, a.confidence FROM question_attempt a JOIN question_record q ON q.id=a.question_id
     JOIN concept c ON c.id=q.concept_id JOIN topic t ON t.id=c.topic_id
-    WHERE a.correct=0 AND a.confidence>=3 AND julianday(a.attempted_at)<=julianday(?) AND julianday(a.attempted_at)>=julianday(?)
+    WHERE a.correct=0 AND (a.confidence>=3 OR a.confidence IS NULL) AND julianday(a.attempted_at)<=julianday(?) AND julianday(a.attempted_at)>=julianday(?)
       AND NOT EXISTS (SELECT 1 FROM question_attempt b JOIN question_record r ON r.id=b.question_id WHERE r.concept_id=q.concept_id
         AND julianday(b.attempted_at) >= julianday(a.attempted_at) + ?)
-    ORDER BY a.attempted_at`).all(dueBy, floor, RETEST_MIN_GAP_DAYS);
+    ORDER BY a.confidence IS NULL, a.attempted_at`).all(lastChance ? now.toISOString() : dueBy, floor, RETEST_MIN_GAP_DAYS)
+    .filter(r => r.confidence != null || isImported(r.external_id));
+  const practicedToday = db.prepare(`SELECT a.attempted_at FROM question_attempt a JOIN question_record q ON q.id=a.question_id
+    WHERE q.concept_id=? AND julianday(a.attempted_at)>julianday(?)`);
   const seen = new Set(), out = [];
   for (const r of rows) {
-    if (seen.has(r.concept_id)) continue; seen.add(r.concept_id);
+    if (seen.has(r.concept_id)) continue;
+    const early = r.attempted_at > dueBy;
+    // a brought-forward re-test is done once the concept is practiced again that day
+    if (early && practicedToday.all(r.concept_id, r.attempted_at).some(b => today(new Date(b.attempted_at)) >= cap)) continue;
+    seen.add(r.concept_id);
     const n = rows.filter(x => x.concept_id === r.concept_id).length;
     out.push({ kind: 'retest', priority: 2, concept_id: r.concept_id, title: `Re-test: ${r.name}`, minutes: 10, question_count: 3,
       resource: (x => x ? `${x} (tag this concept), or generated questions` : 'Generated questions or your qbank (tag this concept)')(preferredResource(db, r.section, now)),
       objective: 'Re-test a concept you missed while sure of your answer', success_criteria: '3 new questions on this concept; rate confidence before checking; at least 2 of 3 correct',
-      reason: `You missed this with confidence ${r.confidence}/4 on ${r.attempted_at.slice(0, 10)}${n > 1 ? ` (and ${n - 1} more confident miss${n > 2 ? 'es' : ''})` : ''}. Confident errors tend to come back, and a re-test about a week later is when the correction sticks.` });
+      reason: (r.confidence == null ? `You missed this in an imported set on ${r.attempted_at.slice(0, 10)}${n > 1 ? ` (and ${n - 1} more miss${n > 2 ? 'es' : ''})` : ''}; the import has no confidence rating.`
+        : `You missed this with confidence ${r.confidence}/4 on ${r.attempted_at.slice(0, 10)}${n > 1 ? ` (and ${n - 1} more miss${n > 2 ? 'es' : ''})` : ''}.`)
+        + (early ? ' This is your last chance to re-test it before the exam.' : ' A re-test about a week later is when the correction sticks.') });
     if (out.length === 3) break;
   }
   return out;

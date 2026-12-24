@@ -12,6 +12,8 @@ export const SOURCES = ['aamc', 'uworld', 'blueprint', 'jackwestin', 'khan', 'ka
 // Local calendar date: the engine runs on the user's own machine, so "today" is their day, not UTC's.
 const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const daysBetween = (a, b) => (new Date(b) - new Date(a)) / 86400000;
+/** Last day the app schedules anything: the day before the exam, or null with no exam date. Anki scheduling is never touched. */
+export const lastReviewDay = examDate => isDate(examDate) ? today(new Date(new Date(`${examDate}T12:00:00`) - 86400000)) : null;
 const parseUTC = s => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
 export class ValidationError extends Error { constructor(m) { super(m); this.status = 400; } }
 const need = (cond, msg) => { if (!cond) throw new ValidationError(msg); };
@@ -149,7 +151,7 @@ export function rebuildConceptStates(db) {
 }
 
 // A miss is resolved only by a later confident, correct attempt on the same concept at least ~20h after the miss.
-function tryResolve(db, conceptId, attemptId, at, conf) {
+export function tryResolve(db, conceptId, attemptId, at, conf) {
   if (conf != null && conf < 3) return;
   const open = db.prepare(`SELECT m.id, a.attempted_at FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
     JOIN question_record q ON q.id=a.question_id WHERE q.concept_id=? AND m.status!='resolved' AND m.status!='open'`).all(conceptId);
@@ -165,20 +167,41 @@ export function listMissed(db, { status, days, archived = true, now = new Date()
   if (!archived) where.push('m.archived_at IS NULL');
   if (days) { where.push('a.attempted_at>=?'); args.push(new Date(+now - days * 864e5).toISOString()); }
   const rows = db.prepare(`SELECT m.*, a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.reasoning,
-    a.blind_review_answer, a.blind_review_correct, q.source, q.external_id, q.concept_id, q.topic_id, q.section, q.stem_note, c.name concept_name
+    a.blind_review_answer, a.blind_review_correct,
+    (SELECT understood FROM question_review WHERE attempt_id=a.id AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1) understood, q.source, q.external_id, q.concept_id, q.topic_id, q.section, q.stem_note, c.name concept_name
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id
     LEFT JOIN concept c ON c.id=q.concept_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.attempted_at DESC`).all(...args);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
-  return rows.map(r => ({ ...r, kind: reviewKind(r), categories: cats.all(r.id).map(x => x.category) }));
+  return rows.map(r => ({ ...r, kind: reviewKind(r), categories: cats.all(r.id).map(x => x.category) }))
+    // imported correct answers (older imports queued them all) need no review unless guessed or since marked by the user
+    .filter(r => !(r.kind === 'correct' && r.guessed == null && isImported(r.external_id)));
+}
+/** Bulk-imported questions are the ones keyed "<12 hex test key>/<question id>". */
+function dueFields(r, now, cap, examReached) {
+  if (!r.due) return { due_now: false, due_capped: false };
+  const capped = cap != null && today(parseUTC(r.due)) >= cap; // on the last day itself: due from its start, not from the stored hour
+  const due = capped ? new Date(`${cap}T00:00:00`).toISOString() : r.due;
+  // a capped review is done once it has been practiced on or after the last review day
+  const due_now = !examReached && (capped ? today(now) >= cap && today(parseUTC(r.last_review)) < cap : parseUTC(due) <= now);
+  return { due, due_now, due_capped: capped };
+}
+export const isImported = externalId => /^[0-9a-f]{12}\//.test(externalId || '');
+/** The fix queue: every wrong or guessed answer, any age, until it is diagnosed or its latest timed review says "yes". Oldest first. */
+export function dueMisses(db) {
+  const items = listMissed(db, { status: 'open' }).filter(m => m.kind !== 'correct' && m.understood !== 'yes').reverse();
+  return { count: items.length, items };
 }
 export function reviewKind(r) {
   if (!r.correct) return 'wrong';
   return r.guessed === 1 || (r.confidence != null && r.confidence <= 1) ? 'guessed' : 'correct';
 }
-// Archive misses older than the review window. Nothing is deleted; archived rows stay queryable.
+// Archive entries older than the review window, never ones still due. Nothing is deleted; archived rows stay queryable.
 export function archiveOldMissed(db, { days = 3, now = new Date() } = {}) {
   const cut = new Date(+now - days * 864e5).toISOString();
-  const r = db.prepare(`UPDATE missed_review SET archived_at=? WHERE archived_at IS NULL AND attempt_id IN (SELECT id FROM question_attempt WHERE attempted_at<?)`).run(now.toISOString(), cut);
+  const due = new Set(dueMisses(db).items.map(m => m.id));
+  // only rows the lists can show, so the count matches the button
+  const ids = JSON.stringify(listMissed(db, { archived: false }).filter(m => m.attempted_at < cut && !due.has(m.id)).map(m => m.id));
+  const r = db.prepare('UPDATE missed_review SET archived_at=? WHERE id IN (SELECT value FROM json_each(?))').run(now.toISOString(), ids);
   return { archived: r.changes };
 }
 export function reviewMissed(db, id, b) {
@@ -239,11 +262,14 @@ export function conceptMastery(db, now = new Date()) {
     FROM concept c JOIN topic t ON t.id=c.topic_id
     LEFT JOIN question_record q ON q.concept_id=c.id LEFT JOIN question_attempt a ON a.question_id=q.id
     LEFT JOIN concept_state s ON s.concept_id=c.id GROUP BY c.id`).all();
+  // the exam cap is applied on read, so changing exam_date re-caps everything already stored
+  const exam = db.prepare('SELECT exam_date FROM user_profile WHERE id=1').get()?.exam_date;
+  const cap = lastReviewDay(exam), examReached = cap != null && today(now) >= exam;
   return rows.map(r => {
     const acc = r.n ? (r.k + 1) / (r.n + 2) : null; // Laplace-smoothed; avoids 1/1 = 100%
     const R = r.stability ? retrievability(Math.max(0, daysBetween(r.last_review, now.toISOString())), r.stability) : null;
     return { ...r, accuracy_smoothed: acc, raw_accuracy: r.n ? r.k / r.n : null, retrievability: R,
-      mastery: acc == null ? null : acc * (R ?? 1), due_now: r.due ? parseUTC(r.due) <= now : false };
+      mastery: acc == null ? null : acc * (R ?? 1), ...dueFields(r, now, cap, examReached) };
   });
 }
 

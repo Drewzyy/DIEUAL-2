@@ -30,7 +30,7 @@ test('bulk import records metadata only, maps topics, sends misses to review', (
   const q = db.prepare("SELECT * FROM question_record WHERE external_id LIKE '%/1002'").get();
   assert.equal(q.source, 'uworld'); assert.equal(q.concept_id, 'fluid-dynamics-and-continuity'); assert.equal(q.topic_label, 'Fluid Dynamics'); assert.equal(q.pct_others, 40); assert.equal(q.stem_note, null);
   assert.equal(db.prepare('SELECT seconds, correct FROM question_attempt WHERE question_id=?').get(q.id).seconds, 95);
-  assert.equal(db.prepare('SELECT count(*) n FROM missed_review').get().n, 3);
+  assert.equal(db.prepare('SELECT count(*) n FROM missed_review').get().n, 2); // the clean correct stays out
   assert.equal(db.prepare("SELECT section FROM question_record WHERE external_id LIKE '%/1003'").get().section, 'PS'); // from "Psychology"
   assert.ok(db.prepare("SELECT 1 FROM concept_state WHERE concept_id='digestive-system'").get());
 });
@@ -41,7 +41,7 @@ test('importing the same page again, or on another device, never duplicates', ()
   const again = bulkAttempts(a, body());
   assert.equal(again.added, 0); assert.equal(again.duplicates, 3);
   assert.equal(a.prepare('SELECT count(*) n FROM question_attempt').get().n, 3);
-  assert.equal(a.prepare('SELECT count(*) n FROM missed_review').get().n, 3);
+  assert.equal(a.prepare('SELECT count(*) n FROM missed_review').get().n, 2);
   bulkAttempts(b, body());                                                // other device imports the same page
   mergeSnapshot(b, exportSnapshot(a));
   assert.equal(b.prepare('SELECT count(*) n FROM question_attempt').get().n, 3);

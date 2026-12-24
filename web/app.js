@@ -768,11 +768,15 @@ const coachFor = cats => { const list = (cats.length ? cats : ['conceptual_misun
   return { mindset: list.map(c => COACH_528[c][0]).join(' '), logic: list.map(c => COACH_528[c][1]).join(' ') }; };
 
 VIEWS.missed = async () => {
-  const [items, pat, parts, trk, aloc] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts(), api('/tracker'), api('/patterns/answers')]);
+  const [due, pat, parts, trk, aloc] = await Promise.all([api('/missed/due'), api('/patterns'), questionParts(), api('/tracker'), api('/patterns/answers')]);
   const target = await api('/review/target');
-  const all = await api('/missed?archived=0');
-  const older = all.filter(i => !items.some(x => x.id === i.id));
-  openMissed = items.filter(i => i.status === 'open').length; renderNav();
+  const [recent, all] = await Promise.all([api('/missed?days=3&archived=0'), api('/missed?archived=0')]);
+  // due misses of any age (oldest first), then the last 3 days and anything still awaiting proof
+  const dueIds = new Set(due.items.map(i => i.id)), recentIds = new Set(recent.map(i => i.id));
+  const items = [...due.items, ...all.filter(i => !dueIds.has(i.id) && (recentIds.has(i.id) || i.status === 'reviewed'))];
+  const older = all.filter(i => !dueIds.has(i.id) && !recentIds.has(i.id));
+  const toReview = i => dueIds.has(i.id) || (i.status === 'open' && i.kind === 'correct');
+  openMissed = due.count; renderNav();
   const clearBtn = h('button', { class: 'ghost', disabled: !older.length, onclick: async () => {
     try { const r = await api('/missed/archive-old', { method: 'POST', body: { days: 3 } }); toast(`Cleared ${r.archived} older item${r.archived === 1 ? '' : 's'}. They stay in your stats.`); go('missed'); } catch (e) { fail(e); } } },
     `Clear older than 3 days (${older.length})`);
@@ -781,17 +785,23 @@ VIEWS.missed = async () => {
   let kind = '';
   const kindBar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
   for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed'], ['correct', 'Correct']]) kindBar.append(h('span', { class: 'chip' + (k === '' ? ' on' : ''), 'data-k': k, role: 'button', tabindex: 0, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
-  let curSt = '';
-  const draw = st => { curSt = st; filter.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.s === st)); const shown = items.filter(i => i.attempt_id === activeReview?.attempt_id || ((!st || i.status === st) && (!kind || i.kind === kind)));
-    listEl.replaceChildren(...shown.map(m => missedCard(m, target)), shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review from the last 3 days. Do questions (the extension logs them for you) and they land here.')); };
-  for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${s ? items.filter(i => i.status === s).length : items.length})`));
-  draw(openMissed ? 'open' : '');
+  let curSt = '', limit = 25;
+  const inTab = (i, st) => !st || (st === 'open' ? toReview(i) : i.status === st);
+  const draw = st => { if (st !== curSt) limit = 25; curSt = st; filter.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.s === st));
+    listEl.querySelectorAll('[data-draft]').forEach(c => c.stashDraft());
+    const match = items.filter(i => i.attempt_id === activeReview?.attempt_id || (inTab(i, st) && (!kind || i.kind === kind)));
+    const shown = match.filter((i, n) => n < limit || i.attempt_id === activeReview?.attempt_id);
+    listEl.replaceChildren(...shown.map(m => missedCard(m, target)),
+      match.length > shown.length ? h('button', { class: 'ghost', onclick: () => { limit += 25; draw(curSt); } }, `Show more (${match.length - shown.length} left)`) : '',
+      shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review. Misses stay here until you diagnose them or review them with "Yes". Do questions (the extension logs them for you) and they land here.')); };
+  for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${items.filter(i => inTab(i, s)).length})`));
+  draw(items.some(toReview) ? 'open' : '');
   const fold = (title, body, open) => h('details', { class: 'card', open: !!open, style: { marginBottom: '10px' } }, h('summary', {}, h('b', {}, title)), body);
   return page('Question Analytics', 'missed', 'Your stats, and what you said on every question you logged. The extension fills these in; nothing here is typed by the app.',
     trackerStats(trk),
     answerLocations(aloc),
     h('h2', { style: { margin: '18px 0 8px' } }, 'What you said, question by question'), answerLog(trk.log),
-    h('details', { class: 'review-queue', open: !!openMissed, style: { marginTop: '18px' } }, h('summary', {}, h('b', {}, `Fix queue: last 3 days (${openMissed} open)`)),
+    h('details', { class: 'review-queue', open: items.some(toReview), style: { marginTop: '18px' } }, h('summary', {}, h('b', {}, `Fix queue: ${due.count} due, oldest first`)),
     h('div', { class: 'grid', style: { marginTop: '10px' } },
       h('div', { class: 'c8' }, kindBar, h('div', { class: 'row between', style: { marginBottom: '8px' } }, filter, clearBtn), listEl),
       h('div', { class: 'c4' },
@@ -871,12 +881,23 @@ function tuneUpCard(m) {
       f('takeaway', 'One-line takeaway', ''),
       h('div', { class: 'row', style: { marginTop: '8px' } },
         h('button', { class: 'primary', onclick: async () => { const b = {}; card.querySelectorAll('[data-k]').forEach(el => { b[el.dataset.k] = el.value; });
-          try { const r = await api(`/missed/${m.id}`, { method: 'PUT', body: b }); toast(r.status === 'resolved' ? 'Tune-up saved.' : 'Saved. Write at least one note to mark it tuned up.'); go('missed'); } catch (e) { fail(e); } } }, 'Save tune-up'),
+          try { const r = await api(`/missed/${m.id}`, { method: 'PUT', body: b }); drafts.delete(m.id); toast(r.status === 'resolved' ? 'Tune-up saved.' : 'Saved. Write at least one note to mark it tuned up.'); go('missed'); } catch (e) { fail(e); } } }, 'Save tune-up'),
         h('button', { onclick: () => openTutor(`I got a ${m.concept_name || 'question'} question right (confidence ${m.confidence ?? '?'}${m.seconds ? `, ${m.seconds}s` : ''}). My mindset: ${card.querySelector('[data-k=mindset]').value || '(not given)'}. My approach: ${card.querySelector('[data-k=strategy_note]').value || m.reasoning || '(not given)'}. Coach me like a 528 scorer: how to get there faster and with more certainty next time, and the one habit to keep.`, { screen: 'missed', concept_name: m.concept_name, attempted: true, confidence: m.confidence ?? undefined }) }, 'Ask Claude'))));
+  keepDraft(card, m);
   return card;
 }
-// Notes typed but not saved when a review sends you to the topic page, by missed_review id; put back when the card is drawn again.
+// Notes typed but not saved when a review redraws or leaves the page (by missed_review id, or "topic:<id>" for the link form); put back on redraw.
 const drafts = new Map();
+// Lets a card keep what was typed in it; `cats` is the miss card's picked error types.
+function keepDraft(card, m, cats) {
+  card.dataset.draft = m.id;
+  card.stashDraft = () => {
+    const fields = [...card.querySelectorAll('[data-k]')].filter(el => el.value !== String(m[el.dataset.k] ?? '')).map(el => [el.dataset.k, el.value]);
+    const catsChanged = !!cats && [...cats].sort().join() !== [...m.categories].sort().join();
+    if (fields.length || catsChanged) drafts.set(m.id, { fields, cats: cats ? [...cats] : null }); else drafts.delete(m.id);
+  };
+  for (const [k, v] of drafts.get(m.id)?.fields || []) card.querySelector(`[data-k=${k}]`).value = v;
+}
 // Timed review of one miss. The running review lives here so it survives card redraws and saving the diagnosis.
 let activeReview = null, redrawReview = null;
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -905,11 +926,17 @@ function reviewBox(m, target, onDone) {
       Object.assign(target, await api('/review/target'));
       draw();
       if (onDone) { toast('Review saved'); return onDone(); }
-      if (understood === 'yes') return toast('Review saved');
-      if (!m.topic_id) return toast('Review saved. This question has no topic to drill.');
-      document.querySelectorAll('[data-missed]').forEach(c => c.stashDraft()); // leaving the page must not lose typed notes
+      const yes = understood === 'yes';
+      if (!yes && !m.topic_id) return toast('Review saved. This question has no topic to drill.');
+      document.querySelectorAll('[data-draft]').forEach(c => c.stashDraft()); // redrawing or leaving must not lose typed notes
+      if (yes) { toast('Review saved'); return go(current); } // the miss leaves the queue: redraw the list and counts
       location.hash = 'topic/' + m.topic_id;
-    } catch (e) { busy(false); fail(e); }
+    } catch (e) {
+      // already finished or gone (409/404), or saved before a later request failed: retrying can never work, so offer a new review
+      if (activeReview?.id === id && e.status !== 409 && e.status !== 404) busy(false);
+      else { if (activeReview?.id === id) activeReview = null; draw(); }
+      fail(e);
+    }
   };
   const draw = () => {
     if (activeReview?.attempt_id !== m.attempt_id) return box.replaceChildren(h('button', { 'data-testid': 'review-start', onclick: start }, 'Review'));
@@ -972,13 +999,7 @@ function missedCard(m, target) {
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
       h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
       h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag' }, c.replace(/_/g, ' '))), h('span', { class: 'tag ' + st[0] }, st[1]))), quick, body);
-  card.dataset.missed = m.id;
-  card.stashDraft = () => {
-    const fields = [...card.querySelectorAll('[data-k]')].filter(el => el.value !== String(m[el.dataset.k] ?? '')).map(el => [el.dataset.k, el.value]);
-    const catsChanged = [...cats].sort().join() !== [...m.categories].sort().join();
-    if (fields.length || catsChanged) drafts.set(m.id, { fields, cats: [...cats] }); else drafts.delete(m.id);
-  };
-  for (const [k, v] of draft?.fields || []) card.querySelector(`[data-k=${k}]`).value = v;
+  keepDraft(card, m, cats);
   return card;
 }
 
@@ -1393,8 +1414,15 @@ VIEWS.topic = async id => {
   const own = d.videos.filter(v => v.source !== 'khan'), khan = d.videos.filter(v => v.source === 'khan');
   const link = v => h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer' }, v.title);
   const saved = own.find(v => v.source === 'topic_link');
+  // finishing a review redraws this page: keep a link that was typed but not saved
+  const key = `topic:${id}`, typed = drafts.get(key); drafts.delete(key);
   const title = h('input', { 'data-testid': 'topic-link-title', 'aria-label': 'Video title', placeholder: 'Title', maxlength: 200, required: true, value: saved?.title || '' });
   const url = h('input', { 'data-testid': 'topic-link-url', 'aria-label': 'Video link', type: 'url', placeholder: 'https://…', required: true, value: saved?.url || '' });
+  if (typed) { title.value = typed.title; url.value = typed.url; }
+  const redraw = () => {
+    if (title.value !== (saved?.title || '') || url.value !== (saved?.url || '')) drafts.set(key, { title: title.value, url: url.value });
+    go(current);
+  };
   const form = h('form', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', marginTop: '8px' }, onsubmit: async e => { e.preventDefault();
     try { await api(`/topic/${id}/link`, { method: 'POST', body: { title: title.value, url: url.value } }); toast('Link saved'); go(current); } catch (er) { fail(er); } } },
     title, url, h('button', { 'data-testid': 'topic-link-save' }, saved ? 'Change link' : 'Add link'));
@@ -1404,7 +1432,7 @@ VIEWS.topic = async id => {
       h('span', { class: 'tag' }, p.reviewed ? `Reviewed: ${p.understood}` : 'Not reviewed')),
     h('div', { class: 'muted', style: { fontSize: '12px' } }, `${p.source}${p.external_id ? ' · ' + p.external_id : ''} · ${fmtDate(p.attempted_at)} · chose ${p.my_answer || '?'}, key ${p.correct_answer || '?'} · conf ${p.confidence ?? '—'}`),
     p.stem_note ? h('div', {}, p.stem_note) : null,
-    reviewBox({ attempt_id: p.attempt_id }, target, () => go(current)));
+    reviewBox({ attempt_id: p.attempt_id }, target, redraw));
   return page(`${d.topic.id} · ${d.topic.name}`, 'topic', SECTION_NAMES[d.topic.section] || d.topic.section,
     h('div', { class: 'card', 'data-testid': 'topic-lockin' }, h('h2', {}, l.locked ? 'Locked in ✓' : 'Lock-in progress'),
       h('p', {}, `Right in your last ${l.last5_n} attempt${l.last5_n === 1 ? '' : 's'}: ${l.last5_correct}/${l.last5_n} (needs at least 4 of 5) `, mark(l.last5_n === 5 && l.last5_correct >= 4)),

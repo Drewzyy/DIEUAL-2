@@ -38,8 +38,8 @@ const step = async (name, fn) => { await fn(); passed++; console.log('ok -', nam
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
   page.on('pageerror', e => errors.push(e.message));
-  // 400 (bad link in the Video Library), 415 (unsupported file) and 502 (Anki not running) are deliberate in the import/diagnostic steps; Chromium logs every non-2xx fetch.
-  page.on('console', m => { if (m.type() === 'error' && !/status of (400|415|502)\b/.test(m.text())) errors.push(m.text()); });
+  // 400 (bad link in the Video Library), 409 (review already finished), 415 (unsupported file) and 502 (Anki not running) are deliberate in the import/diagnostic steps; Chromium logs every non-2xx fetch.
+  page.on('console', m => { if (m.type() === 'error' && !/status of (400|409|415|502)\b/.test(m.text())) errors.push(m.text()); });
 
   await step('API rejects missing token and foreign Host', async () => {
     assert.equal((await fetch(base + '/api/profile')).status, 401);
@@ -135,6 +135,7 @@ try {
     await nav(page, 'Missed Questions');
     await page.click('details.review-queue >> text=Enzyme inhibition'); // open the card, then type without saving
     await page.fill('[data-k=why_wrong]', 'Unsaved note typed during the review');
+    await page.fill('[data-k=strategy_note]', 'Unsaved tune-up note'); // the correct attempt's 528 tune-up card
     await page.click('[data-testid=review-start]');
     await page.waitForSelector('[data-testid=review-target]:has-text("default 3 min")');
     await page.waitForFunction(() => document.querySelector('[data-testid=review-elapsed]').textContent !== '0:00'); // the timer is live
@@ -146,9 +147,25 @@ try {
     await nav(page, 'Missed Questions');
     await page.waitForSelector('[data-testid=review-start]');
     assert.equal(await page.inputValue('[data-k=why_wrong]'), 'Unsaved note typed during the review', 'finishing a review must not wipe unsaved notes');
+    assert.equal(await page.inputValue('[data-k=strategy_note]'), 'Unsaved tune-up note', 'nor the notes typed in a tune-up card');
     assert.equal(await page.evaluate(() => location.hash), '#missed');
     const open = await page.evaluate(async () => { const t = document.querySelector('meta[name=ascend-token]').content; return (await fetch('/api/review/open-topics', { headers: { 'x-ascend-token': t } })).json(); });
     assert.equal(open.length, 1); assert.equal(open[0].understood, 'no'); assert.equal(open[0].count, 1);
+  });
+
+  await step('a review answered "Yes" leaves the fix queue on screen at once', async () => {
+    await page.goto(base + '/#missed');
+    const head = page.locator('details.review-queue > summary');
+    await page.waitForSelector('details.review-queue > summary:has-text("1 due")');
+    await page.click('details.review-queue >> text=Enzyme inhibition >> nth=0');
+    await page.locator('[data-testid=review-start]').first().click();
+    await page.click('[data-testid=review-finish]'); await page.click('[data-testid=review-yes]');
+    await page.waitForSelector('details.review-queue > summary:has-text("0 due")');
+    assert.equal(await page.locator('nav .badge').count(), 0);
+    // put it back in the queue for the diagnosis step below
+    const id = await page.evaluate(async () => { const t = document.querySelector('meta[name=ascend-token]').content; return (await (await fetch('/api/missed', { headers: { 'x-ascend-token': t } })).json()).find(m => !m.correct).attempt_id; });
+    const r = await papi('POST', '/review/start', { attempt_id: id });
+    await papi('POST', `/review/${r.id}/finish`, { understood: 'no' });
   });
 
   await step('topic page: lock-in criteria, practice list, own video link; dashboard links the open topic', async () => {
@@ -162,6 +179,18 @@ try {
     await page.waitForSelector('[data-testid=topic-videos] a:has-text("My enzyme video")');
     assert.equal(await page.evaluate(() => location.hash), '#topic/1A', 'redraw keeps the topic');
     await page.screenshot({ path: `${shots}/02b-topic.png`, fullPage: true });
+    // finishing a review redraws the topic page: a half-typed link change stays
+    await page.fill('[data-testid=topic-link-title]', 'Half typed');
+    await page.click('[data-testid=review-start]'); await page.click('[data-testid=review-finish]'); await page.click('[data-testid=review-no]');
+    await page.waitForSelector('[data-testid=review-start]');
+    await page.waitForFunction(() => !document.querySelector('[data-testid=review-finish]'));
+    assert.equal(await page.inputValue('[data-testid=topic-link-title]'), 'Half typed', 'finishing a review must not wipe the link form');
+    // a review finished somewhere else in the meantime: the box goes back to "Review" instead of failing forever
+    const started = page.waitForResponse(r => r.url().endsWith('/api/review/start'));
+    await page.click('[data-testid=review-start]');
+    await papi('POST', `/review/${(await (await started).json()).id}/finish`, { understood: 'no' });
+    await page.click('[data-testid=review-finish]'); await page.click('[data-testid=review-no]');
+    await page.waitForSelector('[data-testid=review-start]');
     await page.goto(base + '/#dashboard'); await page.click('[data-testid=open-topic] a');
     await page.waitForSelector('[data-testid=topic-lockin]');
     await page.goto(base + '/#missed'); await page.waitForSelector('[data-testid=review-start]', { state: 'attached' });

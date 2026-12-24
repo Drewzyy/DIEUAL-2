@@ -118,7 +118,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
       concepts_tested: tested.length, concepts_total: mastery.length,
       attempts, study_minutes: Math.round(studyMin.m), resources: S.listResources(db).filter(r => !r.origin), arsenal: getArsenal(db), exams: S.examTrajectory(db),
       anki: ankiSummary(db), streak: S.streakInfo(db), patterns: S.errorPatterns(db), media_recs: M.recommendMedia(db),
-      open_missed: db.prepare("SELECT count(*) n FROM missed_review WHERE status='open'").get().n,
+      open_missed: S.dueMisses(db).count,
     };
   });
   on('GET', '/api/resources', () => S.listResources(db));
@@ -168,6 +168,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('PUT', '/api/strategies/notes/:key', ({ params, body }) => saveStratNote(db, params.key, body.body));
   on('POST', '/api/arsenal/notes', () => writeArsenalNotes(db, vaultDir));
   on('GET', '/api/missed', ({ query }) => S.listMissed(db, { status: query.get('status') || undefined, days: +query.get('days') || undefined, archived: query.get('archived') !== '0' }));
+  on('GET', '/api/missed/due', () => S.dueMisses(db));
   on('POST', '/api/missed/archive-old', ({ body }) => S.archiveOldMissed(db, { days: +body?.days || 3 }));
   on('PUT', '/api/missed/:id', ({ params, body }) => S.reviewMissed(db, +params.id, body));
   on('GET', '/api/patterns', () => S.errorPatterns(db));

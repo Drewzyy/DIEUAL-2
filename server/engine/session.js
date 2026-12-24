@@ -4,7 +4,7 @@
 import { planToday } from './plan.js';
 import { getMission, generateMission } from './missions.js';
 import { ankiSummary } from './anki.js';
-import { listMissed, getProfile, today } from './services.js';
+import { dueMisses, getProfile, today } from './services.js';
 
 export const STAGES = ['anki', 'read', 'uworld', 'review', 'cars', 'other'];
 const STAGE_LABEL = { anki: 'Anki', read: 'Content', uworld: 'Timed practice', review: 'Review', cars: 'CARS', other: 'Other' };
@@ -30,7 +30,7 @@ export function buildSession(db, vaultDir, now = new Date()) {
   const plan = planToday(db, vaultDir, now);
   const mission = getMission(db, date) || generateMission(db, now);
   const anki = ankiSummary(db, now);
-  const openMissed = listMissed(db, { status: 'open' }).filter(m => m.kind !== 'correct').length;
+  const openMissed = dueMisses(db).count;
   const steps = [];
 
   const planItems = plan && plan.is_real_today ? [...plan.rollovers.map(i => ({ ...i, rollover: true })), ...plan.today] : [];
