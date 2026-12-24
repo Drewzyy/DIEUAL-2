@@ -26,12 +26,17 @@ export function finishReview(db, reviewId, { understood, now = new Date() } = {}
   });
 }
 
+/** Median in whole seconds (mean of the middle two when even); null when there is nothing. */
+export function median(values) {
+  const s = [...values].sort((a, b) => a - b), mid = Math.floor(s.length / 2);
+  return !s.length ? null : s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+}
+
 /** Target time per review: the default until there are enough finished reviews, then the user's own median. */
 export function reviewTarget(db) {
   const s = db.prepare('SELECT seconds FROM question_review WHERE ended_at IS NOT NULL ORDER BY seconds').all().map(r => r.seconds);
   if (s.length < MIN_REVIEWS_FOR_TARGET) return { seconds: DEFAULT_REVIEW_SECONDS, source: 'default' };
-  const mid = Math.floor(s.length / 2);
-  return { seconds: s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2), source: 'yours', n: s.length };
+  return { seconds: median(s), source: 'yours', n: s.length };
 }
 
 /** Topics whose latest finished review was "no" or "partly". count = such reviews since the topic's last "yes". */

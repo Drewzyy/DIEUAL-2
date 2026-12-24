@@ -475,6 +475,11 @@ try {
     assert.match(txt, /Not enough data yet/); // fewer than 10 attempts in this run
     assert.match(txt, /No Anki reviews synced yet|Only \d+ review/);
     assert.match(txt, /No full-length in this period|Full-length scores/);
+    // the timed review finished earlier in this run is on the Review time card with the stored figures
+    const rt = rep.review_time;
+    assert.ok(rt.n >= 1 && rt.understood.no >= 1, 'finished review is counted');
+    const reviewCard = await page.locator('#rep-review').innerText();
+    for (const re of [`Reviews\\s+${rt.n}\\b`, `Median\\s+${rt.median_seconds} s`, `Understood: yes\\s+${rt.understood.yes}\\b`, `Partly\\s+${rt.understood.partly}\\b`, `No\\s+${rt.understood.no}\\b`]) assert.match(reviewCard, new RegExp(re));
     await page.click('.chip[data-p=month]'); await page.waitForSelector('main p.sub:has-text("Monthly report")');
     await page.screenshot({ path: `${shots}/15-report.png`, fullPage: true });
     assert.equal(await page.locator('main:has-text("Something went wrong")').count(), 0);
