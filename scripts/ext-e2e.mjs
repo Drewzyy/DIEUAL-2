@@ -26,6 +26,8 @@ const claude = {
   run: async ({ system, prompt, model, onText }) => {
     aiRequests.push({ system, prompt, model });
     if (/atomic Anki card/.test(system)) return { text: JSON.stringify({ front: 'What stays constant when light enters glass?', back: 'Frequency' }), model };
+    if (/EXPLAIN_GRADE/.test(prompt)) { const t = JSON.stringify({ pass: true, missing: [], hints: [], feedback: 'Core idea is there.' }); onText?.(t); return { text: t, model, usage: { input_tokens: 1, output_tokens: 3 }, firstTokenMs: 1 }; }
+    if (/Write 5 atomic Anki cards/.test(prompt)) { const t = JSON.stringify({ cards: [{ front: 'Stub front: what rises with a competitive inhibitor?', back: 'Apparent Km' }, { cloze: 'Stub cloze: Vmax is {{c1::unchanged}}.', extra: 'More substrate wins.' }] }); onText?.(t); return { text: t, model, usage: { input_tokens: 1, output_tokens: 3 }, firstTokenMs: 1 }; }
     if (/ANALYSIS_JSON/.test(prompt)) { const t = JSON.stringify({ gap: 'Treated temperature sensitivity as irrelevant.', aamc_logic: 'Link rate saturation and energy use to a carrier.', move_528: 'Name the process, test each option against two clues.' }); onText?.(t); return { text: t, model, usage: { input_tokens: 1, output_tokens: 3 }, firstTokenMs: 1 }; }
     onText?.('Stub tutor answer.');
     return { text: 'Stub tutor answer.', model, usage: { input_tokens: 1, output_tokens: 3 }, firstTokenMs: 1 };
@@ -68,6 +70,25 @@ const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-profile-'));
 const ext = path.resolve('extension');
 const ctx = await chromium.launchPersistentContext(userDir, { channel: 'chromium', headless: true, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
 let passed = 0;
+// Log attempt is gated on "explain it back": it must refuse first, then log once the explanation is approved.
+const explainAndLog = async panel => {
+  const count = () => app.db.prepare('SELECT count(*) n FROM question_attempt').get().n;
+  const before = count();
+  await panel.click('#logq');
+  await panel.waitForFunction(() => document.getElementById('toast').textContent.includes('Explain it back'));
+  assert.equal(count(), before, 'logged without an approved explanation');
+  await panel.fill('#explain', 'My pick fails because it predicts a different change; the key matches what the data show.');
+  await panel.click('#checkexp');
+  await panel.waitForSelector('#expfb:has-text("Approved.")');
+  await panel.click('#logq');
+  await panel.waitForFunction(() => document.getElementById('toast').textContent.includes('Missed'));
+  assert.equal(count(), before + 1);
+  // a logged miss drafts cards to pick from; nothing goes to Anki until "Send to Anki"
+  const sent = notes.length;
+  await panel.waitForFunction(() => document.querySelectorAll('#cardpicks .cardpick').length === 2);
+  assert.equal(notes.length, sent);
+  await panel.click('.tabs button[data-tab=log]');
+};
 const step = async (n, fn) => { await fn(); passed++; console.log('ok -', n); };
 try {
   let [sw] = ctx.serviceWorkers(); if (!sw) sw = await ctx.waitForEvent('serviceworker');
@@ -94,7 +115,8 @@ try {
     await panel.waitForFunction(() => document.getElementById('kind').textContent.startsWith('Question'));
     await panel.waitForSelector('.fact.concept:has-text("Enzyme inhibition")');
     const facts = await panel.locator('#detected').innerText();
-    for (const f of ['4 choices', 'ID 48213', 'You: B', 'Correct: C', 'Explanation shown']) assert.ok(facts.includes(f), `missing "${f}" in: ${facts}`);
+    for (const f of ['4 choices', 'ID 48213', 'You: B', 'Correct: C']) assert.ok(facts.includes(f), `missing "${f}" in: ${facts}`);
+    assert.match(await panel.locator('#detailbody .expl').textContent(), /Raising apparent Km with unchanged Vmax/); // explanation was read
     assert.match(facts, /maximum rate is unchanged/);
     assert.equal(await panel.locator('#whywrong').isVisible(), true);
   });
@@ -109,11 +131,10 @@ try {
     assert.equal(await panel.locator('#conf button.on').getAttribute('data-v'), '2');      // flagged on the page → Unsure
     assert.equal(await panel.locator('#secs.auto, #qid.auto, #concept.auto').count(), 3);  // marked as filled from page
     assert.equal(await panel.inputValue('#reason'), '');                                     // never invented
-    await panel.click('#conf button[data-v="4"]');
-    await panel.click('#logq');
-    await panel.waitForFunction(() => document.getElementById('toast').textContent.includes('Missed'));
+    await panel.click('#conf button[data-v="3"]');
+    await explainAndLog(panel);
     const a = app.db.prepare('SELECT a.my_answer, a.correct_answer, a.confidence, a.correct, q.external_id, q.concept_id, q.source FROM question_attempt a JOIN question_record q ON q.id=a.question_id').get();
-    assert.deepEqual({ ...a }, { my_answer: 'B', correct_answer: 'C', confidence: 4, correct: 0, external_id: '48213', concept_id: 'enzyme-inhibition', source: 'other' });
+    assert.deepEqual({ ...a }, { my_answer: 'B', correct_answer: 'C', confidence: 3, correct: 0, external_id: '48213', concept_id: 'enzyme-inhibition', source: 'other' });
     assert.equal(app.db.prepare('SELECT seconds FROM question_attempt').get().seconds, 92);
     assert.equal(app.db.prepare('SELECT count(*) n FROM question_record WHERE stem_note IS NOT NULL').get().n, 0); // question text never stored
   });
@@ -188,6 +209,12 @@ try {
     await panel.evaluate(() => { delete document.visibilityState; });
   });
 
+  // The Import tab is deliberately hidden in the companion (0.15.27). The code behind it is still shipped, so unhide it to keep it tested.
+  await step('Import is hidden from the companion', async () => {
+    assert.equal(await panel.locator('#importpage').isHidden(), true);
+    assert.equal(await panel.locator('.tabs button[data-tab=import]').isHidden(), true);
+    await panel.evaluate(() => { for (const e of document.querySelectorAll('#importpage, .tabs button[data-tab=import]')) e.hidden = false; });
+  });
   await step('Import this page: preview, import a results table once, never question text, same page again adds nothing', async () => {
     await sitePage.goto(`http://127.0.0.1:${site.address().port}/results?page=1`);
     await panel.evaluate(async () => { const [t] = await chrome.tabs.query({ url: 'http://127.0.0.1/*' }); await chrome.tabs.update(t.id, { active: true }); });
@@ -227,6 +254,8 @@ try {
     await panel.click('#importpage');
     await panel.waitForFunction(() => /No table of questions found/.test(document.getElementById('impstatus').textContent));
     assert.equal(await panel.locator('#imppreview').isHidden(), true);
+    await panel.reload(); // back to the shipped UI
+    await panel.waitForSelector('#status.ok');
   });
 
 
@@ -235,11 +264,21 @@ try {
     await panel.evaluate(async () => { const [t] = await chrome.tabs.query({ url: 'http://127.0.0.1/*' }); await chrome.tabs.update(t.id, { active: true }); });
     await panel.click('#reread');
   };
+  // Page labels are not listed as chips; check they were read by looking at what "Teach me this" sends to the tutor.
+  const tutorContext = async () => {
+    const before = aiRequests.length;
+    await panel.click('#actions button[data-ask=teach]');
+    for (let i = 0; i < 50 && aiRequests.length === before; i++) await new Promise(r => setTimeout(r, 100));
+    assert.equal(aiRequests.length, before + 1, 'tutor request was not sent');
+    await panel.waitForSelector('#asktutor:not([disabled])');
+    return JSON.stringify(aiRequests.at(-1));
+  };
   await step('UWorld-style layout: split letters, class markers, subject/system/topic, explanation shown only in the panel', async () => {
     await showSite('/f/uworld-like.html');
     await panel.waitForSelector('.fact:has-text("ID 70214")');
     const facts = await panel.locator('#detected').innerText();
-    for (const f of ['4 choices', 'You: B', 'Correct: C', 'Subject: Biology', 'System: Cell biology', 'Topic: Membrane transport', 'Explanation shown']) assert.ok(facts.includes(f), `missing "${f}" in: ${facts}`);
+    for (const f of ['4 choices', 'You: B', 'Correct: C']) assert.ok(facts.includes(f), `missing "${f}" in: ${facts}`);
+    assert.ok((await tutorContext()).includes('topic Biology / Cell biology / Membrane transport'), 'subject / system / topic not read');
     assert.equal(await panel.locator('#detail').isVisible(), true);
     await panel.click('#detail summary');
     const shown = await panel.locator('#detailbody').innerText();
@@ -260,8 +299,9 @@ try {
     const sent = JSON.stringify(aiRequests.at(-1));
     for (const x of ['FIXTURE-STEM-ZETA', 'Carrier-mediated active transport', 'Student chose: B', 'FIXTURE-EXPL-OMEGA', 'I assumed any slowing']) assert.ok(sent.includes(x), `analysis context missing: ${x}`);
     await panel.fill('#aamc', 'Link rate saturation and energy use to a carrier (edited).');
-    await panel.click('#logq');
-    await panel.waitForFunction(() => document.getElementById('toast').textContent.includes('Missed'));
+    assert.equal(await panel.locator('#conf button.on').count(), 0); // confidence is never assumed for a new question
+    await panel.click('#conf button[data-v="3"]');
+    await explainAndLog(panel);
     const a = app.db.prepare("SELECT a.reasoning, a.my_answer, a.correct_answer, a.seconds FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.external_id='70214'").get();
     assert.equal(a.my_answer, 'B'); assert.equal(a.correct_answer, 'C'); assert.equal(a.seconds, 72);
     for (const x of ['My reasoning: I assumed any slowing', 'Reasoning gap: Treated temperature', 'AAMC logic: Link rate saturation and energy use to a carrier (edited).', '528 move: Name the process']) assert.ok(a.reasoning.includes(x), `reasoning missing "${x}": ${a.reasoning}`);
@@ -284,11 +324,13 @@ try {
     await showSite('/f/aamc-like.html');
     await panel.waitForSelector('.fact:has-text("Correct: C")');
     let facts = await panel.locator('#detected').innerText();
-    for (const f of ['4 choices', 'You: B', 'Correct: C', 'Topic: Transport of ions across membranes']) assert.ok(facts.includes(f), `aamc: missing "${f}" in: ${facts}`);
+    for (const f of ['4 choices', 'You: B', 'Correct: C']) assert.ok(facts.includes(f), `aamc: missing "${f}" in: ${facts}`);
+    assert.match(await tutorContext(), /topic [^;"]*Transport of ions across membranes/);
     await showSite('/f/generic-unlettered.html');
     await panel.waitForSelector('.fact:has-text("Correct: C")');
     facts = await panel.locator('#detected').innerText();
-    for (const f of ['4 choices', 'You: B', 'Correct: C', 'Topic: Acids and bases']) assert.ok(facts.includes(f), `generic: missing "${f}" in: ${facts}`);
+    for (const f of ['4 choices', 'You: B', 'Correct: C']) assert.ok(facts.includes(f), `generic: missing "${f}" in: ${facts}`);
+    assert.match(await tutorContext(), /topic [^;"]*Acids and bases/);
   });
 
   await step('foreign web origins are refused by the app', async () => {

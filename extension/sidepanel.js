@@ -349,6 +349,7 @@ function composeNotes() {
 async function logQuestion() {
   if (q.logged) return toast('Already logged this question', 'bad');
   if (pick.result !== '1' && pick.result !== '0') return toast('Set Result (right or wrong) first', 'bad');
+  if (!['1','2','3'].includes(String(pick.conf))) return toast('Pick your confidence first (Guess, Unsure or Sure)', 'bad');
   if (!q.explainOk && !q.explainSkip) { $('explain').focus(); return toast('Explain it back and get it approved first', 'bad'); }
   const c = concepts.find(x => x.label === $('concept').value);
   if ($('concept').value && !c) return toast('Pick a concept from the list', 'bad');
