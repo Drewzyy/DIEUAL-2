@@ -331,3 +331,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.55: extension reads AAMC review containers graded "correct" as a right answer; stray "Your answer" text from other page views no longer overrides it.
 - 0.15.56: release no longer offers the browser-based macOS zip (Mac gets the dmg only); extension reads the AAMC review box as graded even when it carries an is-hidden class, so stray "Your answer" text no longer wins.
 - 0.15.57: updater points at Drewzyy/DIEUAL-2. Report adds questions by topic (greyed under 5) and full-length totals over time.
+- 0.15.58: review timer on missed cards (3 min target, then your median after 10 reviews) and a Yes/Partly/No "do I understand it" check; No/Partly topics are tracked as open. Reviews sync between devices.

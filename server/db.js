@@ -472,6 +472,25 @@ export const MIGRATIONS = [
   ALTER TABLE question_attempt ADD COLUMN answer_loc TEXT;
   ALTER TABLE question_attempt ADD COLUMN where_note TEXT;
   `,
+  // 18: timed review of a missed question and "do I understand it?". Rows change (start, then finish), so they sync newest-wins.
+  `
+  CREATE TABLE question_review (
+    id INTEGER PRIMARY KEY,
+    attempt_id INTEGER REFERENCES question_attempt(id),
+    started_at TEXT, ended_at TEXT, seconds INTEGER,
+    understood TEXT CHECK (understood IN ('yes','partly','no')),
+    created_at TEXT DEFAULT (datetime('now')),
+    uid TEXT, updated_at TEXT
+  );
+  CREATE INDEX idx_question_review_attempt ON question_review(attempt_id);
+  CREATE UNIQUE INDEX idx_question_review_uid ON question_review(uid);
+  CREATE TRIGGER trg_question_review_uid AFTER INSERT ON question_review WHEN NEW.uid IS NULL OR NEW.updated_at IS NULL BEGIN
+    UPDATE question_review SET uid = coalesce(NEW.uid, lower(hex(randomblob(16)))), updated_at = coalesce(NEW.updated_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE rowid = NEW.rowid;
+  END;
+  CREATE TRIGGER trg_question_review_touch AFTER UPDATE ON question_review WHEN NEW.updated_at IS OLD.updated_at BEGIN
+    UPDATE question_review SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
+  END;
+  `,
 ];
 
 export function openDb(file) {

@@ -3,7 +3,7 @@
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
 // Merge rules: attempts, sessions, XP, generated questions are immutable (union). Profile, resources, missed reviews,
-// exams: newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
+// timed question reviews, exams: newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +45,8 @@ export function exportSnapshot(db) {
     missed: missed.map(({ id, attempt_id, resolved_by_attempt, ...m }) => ({ ...m,
       resolved_by_uid: resolved_by_attempt ? db.prepare('SELECT uid FROM question_attempt WHERE id=?').get(resolved_by_attempt)?.uid : null,
       categories: cats.all(id).map(c => c.category) })),
+    question_reviews: all(`SELECT r.uid, a.uid attempt_uid, r.started_at, r.ended_at, r.seconds, r.understood, r.created_at, r.updated_at
+      FROM question_review r JOIN question_attempt a ON a.id=r.attempt_id`),
     exams: all('SELECT uid,taken_on,provider,name,total,cp,cars,bb,ps,minutes,confidence,notes,updated_at FROM exam'),
     sessions: all('SELECT uid,started_at,ended_at,kind,task,planned_minutes,interruptions,completed,updated_at FROM study_session'),
     xp: all("SELECT occurred_at,kind,points,ref FROM xp_event WHERE ref NOT LIKE '%@%'"),
@@ -164,6 +166,13 @@ export function mergeSnapshot(db, s) {
       db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,blind_review_answer,blind_review_correct,reasoning,uid,updated_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at);
       c.added++;
+    }
+    for (const r of s.question_reviews || []) {
+      const attempt = aid(r.attempt_uid); if (!attempt) continue;
+      const l = db.prepare('SELECT updated_at, ended_at FROM question_review WHERE uid=?').get(r.uid);
+      const v = [r.started_at, r.ended_at, r.seconds, r.understood];
+      if (!l) { db.prepare('INSERT INTO question_review(attempt_id,started_at,ended_at,seconds,understood,created_at,uid,updated_at) VALUES (?,?,?,?,?,?,?,?)').run(attempt, ...v, r.created_at, r.uid, r.updated_at); c.added++; }
+      else if (newer(r.updated_at, l.updated_at) || (iso(r.updated_at) === iso(l.updated_at) && r.ended_at && !l.ended_at)) { db.prepare('UPDATE question_review SET started_at=?,ended_at=?,seconds=?,understood=?,updated_at=? WHERE uid=?').run(...v, r.updated_at, r.uid); c.updated++; }
     }
     const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at', 'mindset', 'guessed', 'strategy_note', 'time_note'];
     for (const m of s.missed || []) {

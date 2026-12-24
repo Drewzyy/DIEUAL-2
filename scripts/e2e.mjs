@@ -130,6 +130,25 @@ try {
     await page.waitForTimeout(300);
   });
 
+  await step('timed review of a missed question: timer against the default target, "No" is stored and the unbuilt topic drill says so', async () => {
+    await nav(page, 'Missed Questions');
+    await page.click('details.review-queue >> text=Enzyme inhibition'); // open the card, then type without saving
+    await page.fill('[data-k=why_wrong]', 'Unsaved note typed during the review');
+    await page.click('[data-testid=review-start]');
+    await page.waitForSelector('[data-testid=review-target]:has-text("default 3 min")');
+    await page.waitForFunction(() => document.querySelector('[data-testid=review-elapsed]').textContent !== '0:00'); // the timer is live
+    await page.click('[data-testid=review-finish]');
+    await page.waitForSelector('text=Do I understand this now?');
+    await page.click('[data-testid=review-no]');
+    await page.waitForSelector('text=Topic drill: Not built yet');
+    await page.waitForSelector('[data-testid=review-start]');
+    assert.equal(await page.inputValue('[data-k=why_wrong]'), 'Unsaved note typed during the review', 'finishing a review must not wipe unsaved notes');
+    await page.click('details.review-queue >> text=Enzyme inhibition'); // close it again
+    assert.equal(await page.evaluate(() => location.hash), '#missed');
+    const open = await page.evaluate(async () => { const t = document.querySelector('meta[name=ascend-token]').content; return (await fetch('/api/review/open-topics', { headers: { 'x-ascend-token': t } })).json(); });
+    assert.equal(open.length, 1); assert.equal(open[0].understood, 'no'); assert.equal(open[0].count, 1);
+  });
+
   await step('diagnose the miss in Missed Questions', async () => {
     await nav(page, 'Missed Questions');
     await page.click('details.review-queue >> text=Enzyme inhibition');

@@ -758,6 +758,7 @@ const coachFor = cats => { const list = (cats.length ? cats : ['conceptual_misun
 
 VIEWS.missed = async () => {
   const [items, pat, parts, trk, aloc] = await Promise.all([api('/missed?days=3&archived=0'), api('/patterns'), questionParts(), api('/tracker'), api('/patterns/answers')]);
+  const target = await api('/review/target');
   const all = await api('/missed?archived=0');
   const older = all.filter(i => !items.some(x => x.id === i.id));
   openMissed = items.filter(i => i.status === 'open').length; renderNav();
@@ -770,8 +771,8 @@ VIEWS.missed = async () => {
   const kindBar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
   for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed'], ['correct', 'Correct']]) kindBar.append(h('span', { class: 'chip' + (k === '' ? ' on' : ''), 'data-k': k, role: 'button', tabindex: 0, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
   let curSt = '';
-  const draw = st => { curSt = st; filter.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.s === st)); const shown = items.filter(i => (!st || i.status === st) && (!kind || i.kind === kind));
-    listEl.replaceChildren(...shown.map(missedCard), shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review from the last 3 days. Do questions (the extension logs them for you) and they land here.')); };
+  const draw = st => { curSt = st; filter.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.s === st)); const shown = items.filter(i => i.attempt_id === activeReview?.attempt_id || ((!st || i.status === st) && (!kind || i.kind === kind)));
+    listEl.replaceChildren(...shown.map(m => missedCard(m, target)), shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review from the last 3 days. Do questions (the extension logs them for you) and they land here.')); };
   for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${s ? items.filter(i => i.status === s).length : items.length})`));
   draw(openMissed ? 'open' : '');
   const fold = (title, body, open) => h('details', { class: 'card', open: !!open, style: { marginBottom: '10px' } }, h('summary', {}, h('b', {}, title)), body);
@@ -863,7 +864,53 @@ function tuneUpCard(m) {
         h('button', { onclick: () => openTutor(`I got a ${m.concept_name || 'question'} question right (confidence ${m.confidence ?? '?'}${m.seconds ? `, ${m.seconds}s` : ''}). My mindset: ${card.querySelector('[data-k=mindset]').value || '(not given)'}. My approach: ${card.querySelector('[data-k=strategy_note]').value || m.reasoning || '(not given)'}. Coach me like a 528 scorer: how to get there faster and with more certainty next time, and the one habit to keep.`, { screen: 'missed', concept_name: m.concept_name, attempted: true, confidence: m.confidence ?? undefined }) }, 'Ask Claude'))));
   return card;
 }
-function missedCard(m) {
+// Timed review of one miss. The running review lives here so it survives card redraws and saving the diagnosis.
+let activeReview = null, redrawReview = null;
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const elapsedSince = iso => clock(Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000)));
+setInterval(() => { const el = $('[data-testid=review-elapsed]'); if (el && activeReview) el.textContent = elapsedSince(activeReview.started_at); }, 1000);
+// Starting and finishing redraw only this box, never the page: the card around it may hold unsaved notes.
+function reviewBox(m, target) {
+  const box = h('div', { class: 'row', style: { marginTop: '8px', flexWrap: 'wrap' } });
+  const busy = on => box.querySelectorAll('button').forEach(b => { b.disabled = on; });
+  const start = async () => {
+    busy(true);
+    try {
+      const r = await api('/review/start', { method: 'POST', body: { attempt_id: m.attempt_id } });
+      const previous = redrawReview;
+      activeReview = r;
+      draw();
+      previous?.(); // a card whose review was left unfinished goes back to "Review"
+    } catch (e) { busy(false); fail(e); }
+  };
+  const finish = async understood => {
+    const { id } = activeReview;
+    busy(true);
+    try {
+      await api(`/review/${id}/finish`, { method: 'POST', body: { understood } });
+      activeReview = null;
+      Object.assign(target, await api('/review/target'));
+      draw();
+      if (understood === 'yes') return toast('Review saved');
+      if (!VIEWS.topic) return toast('Topic drill: Not built yet');
+      if (!m.topic_id) return toast('Review saved. This question has no topic to drill.');
+      location.hash = 'topic/' + m.topic_id;
+    } catch (e) { busy(false); fail(e); }
+  };
+  const draw = () => {
+    if (activeReview?.attempt_id !== m.attempt_id) return box.replaceChildren(h('button', { 'data-testid': 'review-start', onclick: start }, 'Review'));
+    redrawReview = draw;
+    const label = target.source === 'yours' ? 'your median' : `default ${target.seconds / 60} min`;
+    box.replaceChildren(h('span', {}, h('b', { 'data-testid': 'review-elapsed' }, elapsedSince(activeReview.started_at)),
+      h('span', { class: 'muted', 'data-testid': 'review-target' }, ` / ${clock(target.seconds)} (${label})`)),
+      ...(activeReview.asking
+        ? [h('span', {}, 'Do I understand this now?'), ...[['yes', 'Yes'], ['partly', 'Partly'], ['no', 'No']].map(([v, l]) => h('button', { 'data-testid': 'review-' + v, onclick: () => finish(v) }, l))]
+        : [h('button', { class: 'primary', 'data-testid': 'review-finish', onclick: () => { activeReview.asking = true; draw(); } }, 'Finish review')]));
+  };
+  draw();
+  return box;
+}
+function missedCard(m, target) {
   if (m.kind === 'correct') return tuneUpCard(m);
   const cats = new Set(m.categories);
   const f = (k, label, ph) => h('div', {}, h('label', {}, label), h('textarea', { 'data-k': k, placeholder: ph || '' }, m[k] || ''));
@@ -905,7 +952,7 @@ function missedCard(m) {
             try { const r = await api('/anki/card', { method: 'POST', body: { front: front.value, back: back.value, tags: 'ascend_review' } }); toast(r.added ? `Card added to "${r.deck}"` : `Not added: ${r.reason}`); if (r.added) cardForm.replaceChildren(); } catch (e) { fail(e); } } }, 'Add to Anki'))); } }, 'Fix: make Anki card'),
       h('button', { class: 'primary', onclick: () => card.querySelector('[data-save]').click() }, 'Save'),
       h('button', { class: 'ghost', onclick: () => (body.hidden = !body.hidden) }, 'Full diagnosis')),
-    coachEl, cardForm);
+    reviewBox(m, target), coachEl, cardForm);
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
       h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
