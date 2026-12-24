@@ -204,7 +204,7 @@ try {
     await panel.selectOption('#impsource', 'uworld');
     await panel.click('#impgo');
     await panel.waitForSelector('#impresult:not([hidden])');
-    assert.match(await panel.locator('#impresult').innerText(), /5 new questions imported, 0 already/);
+    assert.match(await panel.locator('#impresult').innerText(), /5 new attempts imported, 0 already/);
     const n = () => app.db.prepare("SELECT count(*) n FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source='uworld'").get().n;
     assert.equal(n(), 5);
     assert.equal(app.db.prepare("SELECT seconds FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.external_id LIKE '%/1001'").get().seconds, 65);
@@ -216,7 +216,7 @@ try {
     // same page again
     await panel.click('#importpage'); await panel.waitForSelector('#imppreview:not([hidden])');
     await panel.selectOption('#impsource', 'uworld'); await panel.click('#impgo');
-    await panel.waitForFunction(() => /0 new questions imported, 5 already/.test(document.getElementById('impresult').textContent));
+    await panel.waitForFunction(() => /0 new attempts imported, 5 already/.test(document.getElementById('impresult').textContent));
     assert.equal(n(), 5);
     await panel.setViewportSize({ width: 380, height: 760 });
     await panel.screenshot({ path: 'screenshots/09-ext-import.png' });

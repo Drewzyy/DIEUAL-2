@@ -111,8 +111,20 @@ test('UWorld pace before the UWorld phase: start date and rate from then, no ver
   const p = uworldPace(db, at('2026-12-24'));
   assert.deepEqual([p.status, p.warning, p.starts, p.days_left, p.needed_per_day], ['not_started', null, '2027-01-01', 25, 11]);
   assert.match(p.note, /^UWorld starts 2027-01-01: 11 questions a day/);
-  assert.match(generateMission(db, at('2026-12-24')).tasks.find(t => t.resource === 'UWorld').reason, /^UWorld starts 2027-01-01/);
+  const uwTasks = d => buildCandidates(db, at(d)).candidates.filter(t => /^UWorld.*: \d+ questions/.test(t.title)).length;
+  assert.equal(uwTasks('2026-12-24'), 0, 'no UWorld task before the UWorld phase');
+  assert.equal(uwTasks('2026-12-31'), 0);
+  assert.equal(uwTasks('2027-01-01'), 1, 'from the first day of the phase');
   S.bumpResource(db, 1, 120);
   const q = uworldPace(db, at('2027-01-10'));
   assert.deepEqual([q.recent_per_day, q.recent_source, q.needed_per_day, q.status, q.warning], [12, 'manual', 9, 'on_pace', null]);
+});
+
+test('before the UWorld phase an expiring UWorld resource adds no question task either; other banks still do', () => {
+  const db = build([], { from: '2026-12-24' });
+  S.saveResource(db, { provider: 'UWorld', name: 'QBank', total_items: 260, expires_on: '2027-03-01' });
+  S.saveResource(db, { provider: 'Invented Bank', name: 'Set', total_items: 90, expires_on: '2027-03-01' });
+  const titles = buildCandidates(db, at('2026-12-24')).candidates.map(c => c.title).join('\n');
+  assert.doesNotMatch(titles, /UWorld: \d+ questions/);
+  assert.match(titles, /Invented Bank: \d+ questions/);
 });

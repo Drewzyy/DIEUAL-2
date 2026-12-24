@@ -674,12 +674,12 @@ async function runImport() {
   try {
     const r = await api('/attempts/bulk', { method: 'POST', body: { source: $('impsource').value, test_id: $('imptest').value.trim(),
       rows: imp.rows.filter(x => x.qid && x.correct !== null).map(x => ({ qid: x.qid, subject: x.subject, system: x.system, topic: x.topic, correct: x.correct, seconds: x.seconds ?? undefined, pct_others: x.pct_others ?? undefined })) } });
-    const lines = [`${r.added} new question${r.added === 1 ? '' : 's'} imported, ${r.duplicates} already in the app.`,
+    const lines = [`${r.added} new attempt${r.added === 1 ? '' : 's'} imported, ${r.duplicates} already in the app.`,
       r.misses_sent_to_review ? `${r.misses_sent_to_review} missed question${r.misses_sent_to_review === 1 ? '' : 's'} sent to Missed Questions.` : '',
       r.added ? `Topic matched to the AAMC list for ${r.concept_mapped + r.topic_mapped} of ${r.added}; your own topic label is kept on all of them.` : '',
       r.skipped.length ? `Skipped ${r.skipped.length}: ${r.skipped.slice(0, 3).join('; ')}` : ''].filter(Boolean);
     const out = $('impresult'); out.className = 'answer'; out.hidden = false; out.textContent = lines.join('\n');
-    $('imppreview').hidden = true; $('impstatus').textContent = 'Done. Importing the same page again is safe: nothing is duplicated.';
+    $('imppreview').hidden = true; $('impstatus').textContent = 'Done. Importing the same results again today adds nothing. A redo with a different result, or on a later day, is a new attempt.';
     toast('Page imported', 'good');
   } catch (e) { toast(e.message, 'bad'); } finally { b.disabled = false; }
 }

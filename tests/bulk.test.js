@@ -51,6 +51,32 @@ test('importing the same page again, or on another device, never duplicates', ()
   assert.equal(bulkAttempts(a, { ...body(), test_id: 'uworld.com/test/results/778 | Test Results' }).added, 3);
 });
 
+test('redoing a set is a new attempt: a different result the same day, or the same result on a later day', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 0, 5, 10, 0) });
+  const db = fresh();
+  const set = correct => ({ source: 'aamc', test_id: 'example.invalid/qpack/invented | Invented Set', rows: [{ qid: '7', correct }] });
+  const attempts = () => db.prepare('SELECT count(*) n FROM question_attempt').get().n;
+  assert.equal(bulkAttempts(db, set(false)).added, 1);
+  assert.equal(bulkAttempts(db, set(false)).duplicates, 1, 'double-click');
+  t.mock.timers.setTime(new Date(2027, 0, 5, 23, 0).getTime());
+  assert.equal(bulkAttempts(db, set(false)).duplicates, 1, 'same day');
+  assert.equal(bulkAttempts(db, set(true)).added, 1, 'same day, different result');
+  assert.equal(bulkAttempts(db, set(true)).duplicates, 1);
+  t.mock.timers.setTime(new Date(2027, 0, 6, 9, 0).getTime());
+  assert.equal(bulkAttempts(db, set(true)).added, 1, 'next day, same result');
+  assert.equal(attempts(), 3);
+  assert.equal(db.prepare('SELECT count(*) n FROM question_record').get().n, 1, 'still one question');
+});
+
+test('a row saved by an earlier version (old uid scheme) is still recognised the same day', () => {
+  const db = fresh();
+  const set = { source: 'aamc', test_id: 'invented', taken_on: '2027-01-05', rows: [{ qid: '7', correct: true }] };
+  bulkAttempts(db, set);
+  db.exec("UPDATE question_attempt SET uid='legacyuid'");
+  assert.equal(bulkAttempts(db, set).duplicates, 1);
+  assert.equal(bulkAttempts(db, { ...set, taken_on: '2027-01-06' }).added, 1);
+});
+
 test('bulk validation', () => {
   const db = fresh();
   assert.throws(() => bulkAttempts(db, { source: 'nope', test_id: 't', rows: [{}] }), /unknown source/);

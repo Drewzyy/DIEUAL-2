@@ -212,7 +212,11 @@ try {
     await page.waitForSelector('text=Mission rebuilt');
     await page.waitForSelector('.sess-row .why');
     const txt = await page.locator('main').innerText();
-    assert.match(txt, /Why:/); assert.match(txt, /UWorld: \d+ questions/);
+    assert.match(txt, /Why:/);
+    // no UWorld question task until the plan's UWorld phase starts
+    const uwStart = (await papi('GET', '/plan/settings')).phases.filter(p => p.allow?.includes('uworld')).map(p => p.from).sort()[0];
+    const now = new Date(), ymdNow = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    (uwStart && ymdNow < uwStart ? assert.doesNotMatch : assert.match)(txt, /UWorld: \d+ questions/);
     await page.locator('.sess-row:not(.done) input[type=checkbox]').last().check();
     await page.waitForSelector('.sess-row.done');
     await page.screenshot({ path: `${shots}/03-mission.png` });
