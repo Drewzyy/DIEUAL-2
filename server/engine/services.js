@@ -112,7 +112,7 @@ export function recordAttempt(db, b) {
     const correct = b.correct ? 1 : 0, conf = b.confidence != null ? +b.confidence : null;
     const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning,answer_loc,where_note) VALUES (?,?,?,?,?,?,?,?,?,?)')
       .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote).lastInsertRowid);
-    const q = db.prepare('SELECT concept_id FROM question_record WHERE id=?').get(qid);
+    const q = db.prepare('SELECT q.concept_id, coalesce(q.topic_id, c.topic_id) topic_id FROM question_record q LEFT JOIN concept c ON c.id=q.concept_id WHERE q.id=?').get(qid);
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
     // every attempt enters review: misses and guesses get diagnosed, correct answers get a 528 tune-up (mindset, strategy, time)
     let missedId = null;
@@ -125,7 +125,7 @@ export function recordAttempt(db, b) {
         db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(missedId, c);
       }
     }
-    if (correct && q.concept_id) tryResolve(db, q.concept_id, aid, at, conf);
+    if (correct) tryResolve(db, q.concept_id, aid, at, conf, q.topic_id);
     if (correct && conf >= 3) awardXp(db, 'correct_confident', 4, `attempt:${aid}`);
     return { question_id: qid, attempt_id: aid, missed_id: missedId };
   });
@@ -151,10 +151,11 @@ export function rebuildConceptStates(db) {
 }
 
 // A miss is resolved only by a later confident, correct attempt on the same concept at least ~20h after the miss.
-export function tryResolve(db, conceptId, attemptId, at, conf) {
+// A miss with a topic but no concept is resolved the same way by any attempt in that topic.
+export function tryResolve(db, conceptId, attemptId, at, conf, topicId = null) {
   if (conf != null && conf < 3) return;
   const open = db.prepare(`SELECT m.id, a.attempted_at FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
-    JOIN question_record q ON q.id=a.question_id WHERE q.concept_id=? AND m.status!='resolved' AND m.status!='open'`).all(conceptId);
+    JOIN question_record q ON q.id=a.question_id WHERE (q.concept_id=? OR (q.concept_id IS NULL AND q.topic_id=?)) AND m.status!='resolved' AND m.status!='open'`).all(conceptId ?? null, topicId);
   for (const m of open) if (daysBetween(m.attempted_at, at) >= 0.8) {
     db.prepare("UPDATE missed_review SET status='resolved', resolved_at=?, resolved_by_attempt=? WHERE id=?").run(at, attemptId, m.id);
     awardXp(db, 'miss_resolved', 25, `resolve:${m.id}`);
@@ -168,7 +169,8 @@ export function listMissed(db, { status, days, archived = true, now = new Date()
   if (days) { where.push('a.attempted_at>=?'); args.push(new Date(+now - days * 864e5).toISOString()); }
   const rows = db.prepare(`SELECT m.*, a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.reasoning,
     a.blind_review_answer, a.blind_review_correct,
-    (SELECT understood FROM question_review WHERE attempt_id=a.id AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1) understood, q.source, q.external_id, q.concept_id, q.topic_id, q.section, q.stem_note, c.name concept_name
+    (SELECT understood FROM question_review WHERE attempt_id=a.id AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1) understood, q.source, q.external_id, q.concept_id, q.topic_id, q.section, q.stem_note, q.topic_label, c.name concept_name,
+    (SELECT name FROM topic WHERE id=q.topic_id) topic_name
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id
     LEFT JOIN concept c ON c.id=q.concept_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.attempted_at DESC`).all(...args);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
@@ -270,6 +272,29 @@ export function conceptMastery(db, now = new Date()) {
     const R = r.stability ? retrievability(Math.max(0, daysBetween(r.last_review, now.toISOString())), r.stability) : null;
     return { ...r, accuracy_smoothed: acc, raw_accuracy: r.n ? r.k / r.n : null, retrievability: R,
       mastery: acc == null ? null : acc * (R ?? 1), ...dueFields(r, now, cap, examReached) };
+  });
+}
+
+/** Topic-level mastery for topics holding a miss with no concept. Every attempt in the topic counts (concept-tagged too).
+ *  Memory state is replayed from the attempts on read, so nothing extra is stored. */
+export function topicMastery(db, now = new Date()) {
+  const topics = db.prepare(`SELECT t.id, t.name, t.section FROM topic t WHERE EXISTS (SELECT 1 FROM question_attempt a JOIN question_record q ON q.id=a.question_id
+    WHERE a.correct=0 AND q.concept_id IS NULL AND q.topic_id=t.id)`).all();
+  const attempts = db.prepare(`SELECT a.correct, a.confidence, a.attempted_at FROM question_attempt a JOIN question_record q ON q.id=a.question_id
+    LEFT JOIN concept c ON c.id=q.concept_id WHERE coalesce(q.topic_id, c.topic_id)=? ORDER BY julianday(a.attempted_at), a.id`);
+  const exam = db.prepare('SELECT exam_date FROM user_profile WHERE id=1').get()?.exam_date;
+  const cap = lastReviewDay(exam), examReached = cap != null && today(now) >= exam;
+  return topics.map(t => {
+    const rows = attempts.all(t.id), n = rows.length, k = rows.filter(a => a.correct).length;
+    let s = null, last = null;
+    for (const a of rows) {
+      s = nextState(s, gradeFromAttempt(a.correct, a.confidence), last ? Math.max(0, daysBetween(last, a.attempted_at)) : 0);
+      last = a.attempted_at;
+    }
+    const due = new Date(new Date(last).getTime() + intervalFor(s.stability) * 86400000).toISOString();
+    const acc = (k + 1) / (n + 2), R = retrievability(Math.max(0, daysBetween(last, now.toISOString())), s.stability);
+    return { ...t, n, k, accuracy_smoothed: acc, raw_accuracy: k / n, retrievability: R, mastery: acc * R,
+      overconfident: rows.filter(a => !a.correct && a.confidence >= 3).length, last_review: last, ...dueFields({ due, last_review: last }, now, cap, examReached) };
   });
 }
 

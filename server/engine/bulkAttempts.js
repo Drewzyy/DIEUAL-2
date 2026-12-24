@@ -62,7 +62,7 @@ export function bulkAttempts(db, body) {
       const conf = [1, 2, 3, 4].includes(r.confidence) ? r.confidence : null;
       const guessed = r.guessed === true || r.guessed === 1 ? 1 : r.guessed === false || r.guessed === 0 ? 0 : null;
       const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,uid) VALUES (?,?,?,?,?,?)').run(q, at, correct, conf, secs, auid).lastInsertRowid);
-      if (correct && guessed !== 1 && map.concept_id) rights.push({ concept: map.concept_id, aid, at, conf });
+      if (correct && guessed !== 1 && (map.concept_id || topicId)) rights.push({ concept: map.concept_id, topic: topicId, aid, at, conf });
       out.added++;
       if (map.concept_id) { out.concept_mapped++; conceptTouched = true; } else if (topicId) out.topic_mapped++;
       // clean correct answers stay out of review; misses and guesses go in
@@ -72,7 +72,7 @@ export function bulkAttempts(db, body) {
       }
     }
     if (conceptTouched) rebuildConceptStates(db);
-    for (const r of rights) tryResolve(db, r.concept, r.aid, r.at, r.conf);
+    for (const r of rights) tryResolve(db, r.concept, r.aid, r.at, r.conf, r.topic);
   });
   out.unmapped_labels = [...unmapped].slice(0, 20);
   return out;

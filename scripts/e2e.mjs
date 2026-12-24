@@ -304,6 +304,19 @@ try {
     await page.screenshot({ path: `${shots}/02-dashboard-light.png`, fullPage: true });
   });
 
+  await step('one tap tags a due miss that has no concept', async () => {
+    const r = await papi('POST', '/attempts', { source: 'uworld', external_id: 'e2e-untagged', topic_id: '5A', correct: false, confidence: 3 });
+    await page.goto(base + '/#dashboard'); await page.goto(base + '/#missed');
+    const row = page.locator(`[data-testid=tag-row][data-miss="${r.missed_id}"]`);
+    const pick = row.locator('[data-testid=tag-pick]').first();
+    const id = await pick.getAttribute('data-id');
+    await pick.click();
+    await page.waitForSelector('text=Tagged');
+    await row.waitFor({ state: 'detached' });
+    const m = (await papi('GET', '/missed')).find(x => x.id === r.missed_id);
+    assert.equal(m.concept_id, id);
+  });
+
   await step('dark mode applies and persists', async () => {
     await nav(page, 'Settings'); await page.evaluate(() => { for (const k of ['resources','import','connect','data']) localStorage.setItem('set-' + k, '1'); document.querySelectorAll('details.set-group').forEach(d => d.open = true); }); await page.click('.chip:has-text("dark")');
     await page.waitForTimeout(300); await page.reload(); await page.waitForSelector('text=Latest full-length').catch(() => {});

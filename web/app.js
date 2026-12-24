@@ -791,7 +791,7 @@ VIEWS.missed = async () => {
     listEl.querySelectorAll('[data-draft]').forEach(c => c.stashDraft());
     const match = items.filter(i => i.attempt_id === activeReview?.attempt_id || (inTab(i, st) && (!kind || i.kind === kind)));
     const shown = match.filter((i, n) => n < limit || i.attempt_id === activeReview?.attempt_id);
-    listEl.replaceChildren(...shown.map(m => missedCard(m, target)),
+    listEl.replaceChildren(...shown.map(m => missedCard(m, target, due.items.find(d => d.id === m.id))),
       match.length > shown.length ? h('button', { class: 'ghost', onclick: () => { limit += 25; draw(curSt); } }, `Show more (${match.length - shown.length} left)`) : '',
       shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review. Misses stay here until you diagnose them or review them with "Yes". Do questions (the extension logs them for you) and they land here.')); };
   for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${items.filter(i => inTab(i, s)).length})`));
@@ -951,7 +951,24 @@ function reviewBox(m, target, onDone) {
   draw();
   return box;
 }
-function missedCard(m, target) {
+// One click puts a concept (or topic) on a due miss that has none, so it can be re-tested and proven.
+function tagRow(m, suggestions) {
+  const save = async body => {
+    try {
+      await api(`/missed/${m.id}/tag`, { method: 'PUT', body });
+      document.querySelectorAll('[data-draft]').forEach(c => c.stashDraft()); // the redraw must not lose typed notes
+      toast('Tagged'); go('missed');
+    } catch (e) { fail(e); }
+  };
+  const other = conceptSelect(`tag-other-${m.id}`);
+  other.setAttribute('aria-label', 'Choose another concept'); other.style.width = 'auto';
+  other.addEventListener('change', () => other.value && save({ concept_id: other.value }));
+  return h('div', { 'data-testid': 'tag-row', 'data-miss': m.id, class: 'chips', style: { marginTop: '8px', alignItems: 'center' } },
+    h('span', { class: 'muted' }, 'Tag it:'),
+    suggestions.map(s => h('button', { class: 'chip', 'data-testid': 'tag-pick', 'data-id': s.concept_id || s.topic_id, onclick: () => save(s.concept_id ? { concept_id: s.concept_id } : { topic_id: s.topic_id }) }, s.label)),
+    other);
+}
+function missedCard(m, target, dueItem) {
   if (m.kind === 'correct') return tuneUpCard(m);
   const draft = drafts.get(m.id);
   const cats = new Set(draft?.cats || m.categories);
@@ -997,8 +1014,8 @@ function missedCard(m, target) {
     reviewBox(m, target), coachEl, cardForm);
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
-      h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
-      h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag' }, c.replace(/_/g, ' '))), h('span', { class: 'tag ' + st[0] }, st[1]))), quick, body);
+      h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
+      h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag' }, c.replace(/_/g, ' '))), h('span', { class: 'tag ' + st[0] }, st[1]))), dueItem && !m.concept_id ? tagRow(m, dueItem.suggestions || []) : null, quick, body);
   keepDraft(card, m, cats);
   return card;
 }

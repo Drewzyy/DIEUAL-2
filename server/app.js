@@ -1,4 +1,5 @@
 // HTTP layer for the local intelligence engine. Binds to loopback only; every /api call needs the install token.
+import { suggestTags, tagMiss } from './engine/missTags.js';
 import { motivation } from './engine/motivation.js';
 import http from 'node:http';
 import { trackerReport } from './engine/tracker.js';
@@ -168,7 +169,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('PUT', '/api/strategies/notes/:key', ({ params, body }) => saveStratNote(db, params.key, body.body));
   on('POST', '/api/arsenal/notes', () => writeArsenalNotes(db, vaultDir));
   on('GET', '/api/missed', ({ query }) => S.listMissed(db, { status: query.get('status') || undefined, days: +query.get('days') || undefined, archived: query.get('archived') !== '0' }));
-  on('GET', '/api/missed/due', () => S.dueMisses(db));
+  on('GET', '/api/missed/due', () => { const d = S.dueMisses(db); return { ...d, items: d.items.map(m => m.concept_id ? m : { ...m, suggestions: suggestTags(db, m) }) }; });
+  on('PUT', '/api/missed/:id/tag', ({ params, body }) => tagMiss(db, +params.id, body));
   on('POST', '/api/missed/archive-old', ({ body }) => S.archiveOldMissed(db, { days: +body?.days || 3 }));
   on('PUT', '/api/missed/:id', ({ params, body }) => S.reviewMissed(db, +params.id, body));
   on('GET', '/api/patterns', () => S.errorPatterns(db));
