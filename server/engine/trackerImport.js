@@ -8,6 +8,7 @@ import { tx } from '../db.js';
 import { readWorkbook, serialToDate } from './xlsx.js';
 import { mapTopic, normalizeLabel } from './topicMap.js';
 import { rebuildConceptStates } from './services.js';
+import { AAMC_QBANK_RE } from './qbankNames.js';
 
 const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 32);
 const MISS = { content: 'content_gap', logic: 'logic_reasoning', 'logic reasoning': 'logic_reasoning', 'passage comprehension': 'passage_comprehension',
@@ -16,7 +17,7 @@ const MISS = { content: 'content_gap', logic: 'logic_reasoning', 'logic reasonin
 const SUBJ_SECTION = { B: 'BB', BC: 'BB', GC: 'CP', OC: 'CP', P: 'CP', PS: 'PS' };
 function sourceCode(s) {
   const u = String(s || '').toUpperCase();
-  return /^UW/.test(u) ? 'uworld' : /^BP|BLUEPRINT/.test(u) ? 'blueprint' : /AAMC/.test(u) ? 'aamc' : /^JW|JACK/.test(u) ? 'jackwestin' : /KHAN/.test(u) ? 'khan' : /KAP/.test(u) ? 'kaplan' : 'other';
+  return /^UW/.test(u) ? 'uworld' : /^BP|BLUEPRINT/.test(u) ? 'blueprint' : /AAMC/.test(u) || AAMC_QBANK_RE.test(u) ? 'aamc' : /^JW|JACK/.test(u) ? 'jackwestin' : /KHAN/.test(u) ? 'khan' : /KAP/.test(u) ? 'kaplan' : 'other';
 }
 const clean = v => v == null ? null : String(v).trim() || null;
 

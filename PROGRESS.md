@@ -341,3 +341,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.65: UWorld pace warning shows start date and needed rate before the UWorld phase instead of a false behind
 - 0.15.66: No UWorld task before the UWorld phase; AAMC redos import as new attempts
 - 0.15.67: Extension e2e suite green again (stale asserts updated); clear message when confidence is not picked
+- 0.15.68: AAMC CARS Question Bank counts as QPack; Today shows this week's top error types

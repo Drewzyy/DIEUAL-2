@@ -341,9 +341,9 @@ function planItemRow(it, from) {
 // Plan items that belong to a tab show up at the top of that tab, tickable there.
 const TAB_TASKS = {
   anki: { cats: ['anki'], re: /anki|flashcard|cards?\b/i },
-  missed: { cats: ['uworld', 'review'], re: /uworld|qpack|q-pack|question|review|passage/i },
+  missed: { cats: ['uworld', 'review'], re: /uworld|qpack|q-pack|question|review|passage|cars\s*(q-?bank|qb)\b/i },
   drill: { cats: [], re: /drill|weak/i },
-  practice: { cats: [], re: /qpack|q-pack|practice|section bank|aamc/i },
+  practice: { cats: [], re: /qpack|q-pack|practice|section bank|aamc|cars\s*(question\s*bank|q-?bank|qb)\b/i },
   curriculum: { cats: ['read'], re: /content|chapter|read|kaplan|khan/i },
   videos: { cats: [], re: /video|khan/i },
   exams: { cats: ['fl'], re: /full.?length|\bfl\b/i },
@@ -2264,6 +2264,15 @@ const confetti = (x, y) => {
     document.body.append(p); setTimeout(() => p.remove(), 1100);
   }
 };
+// Top miss tags from the last 7 days, from stored records only.
+async function weekErrorsCard() {
+  const w = await api('/errors/week');
+  return h('div', { class: 'card', style: { marginTop: '16px' }, 'data-testid': 'week-errors' }, h('h2', {}, "This week's top error types"),
+    w.tags.length ? w.tags.map(t => h('div', { style: { marginBottom: '8px' } },
+      h('div', { class: 'row between' }, h('b', {}, t.category.replace(/_/g, ' ')), h('span', { class: 'muted' }, `${t.count} miss${t.count === 1 ? '' : 'es'}`)),
+      ...t.takeaways.map(x => h('div', { class: 'why' }, x))))
+      : h('div', { class: 'empty' }, 'No tagged misses this week'));
+}
 const sessOrder = (date, steps) => {
   let o = []; try { o = JSON.parse(localStorage.getItem('sess-order-' + date) || '[]'); } catch {}
   const pos = k => { const i = o.indexOf(k); return i < 0 ? 1e6 : i; };
@@ -2280,8 +2289,9 @@ VIEWS.session = async () => {
   s.steps = allSteps.filter(x => !hidden.includes(x.key));
   if (hidden.length) s.total_minutes = s.steps.reduce((a, x) => a + (x.minutes || 0), 0);
   const checklist = await checklistBlock(!s.steps.length);
+  const weekErrors = await weekErrorsCard();
   if (!s.steps.length) { SESS.paint = null; SESS.key = null; }
-  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', ...checklist);
+  if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', weekErrors, ...checklist);
   if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
   if (SESS.key) { const k = s.steps.findIndex(x => x.key === SESS.key); if (k >= 0) SESS.i = k; }
   SESS.i = Math.max(0, Math.min(SESS.i, s.steps.length - 1));
@@ -2382,5 +2392,5 @@ VIEWS.session = async () => {
   };
   render();
   if (SESS.addFocus) { SESS.addFocus = false; setTimeout(() => document.querySelector('[data-testid=sess-add]')?.focus(), 50); }
-  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Set the time, press Start, stay on the task.`, wrap, ...checklist);
+  return page("Today's session", null, `${s.date}${s.rest ? ' · rest day' : ''}. Set the time, press Start, stay on the task.`, wrap, weekErrors, ...checklist);
 };

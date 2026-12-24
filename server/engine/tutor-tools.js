@@ -12,6 +12,7 @@ import { buildSession } from './session.js';
 import { reoptimizePlan } from './planReopt.js';
 import { saveStratNote } from './arsenal.js';
 import { applyPlanChanges } from './planPrompt.js';
+import { AAMC_QBANK_RE } from './qbankNames.js';
 
 const bad = m => Object.assign(new Error(m), { status: 400 });
 const str = (v, name, max = 4000) => { if (typeof v !== 'string' || !v.trim()) throw bad(`${name} required`); return v.slice(0, max); };
@@ -33,7 +34,7 @@ export function inferCat(label, cat) {
   if (CATS.includes(c) && c !== 'other') return c;
   const l = String(label || '');
   if (/anki|flashcard/i.test(l)) return 'anki';
-  if (/uworld|qpack|q-pack|question|passage|section bank/i.test(l)) return 'uworld';
+  if (/uworld|qpack|q-pack|question|passage|section bank/i.test(l) || AAMC_QBANK_RE.test(l)) return 'uworld';
   if (/full.?length|\bfl\b/i.test(l)) return 'fl';
   if (/cars/i.test(l)) return 'cars';
   if (/review|missed/i.test(l)) return 'review';

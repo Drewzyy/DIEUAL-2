@@ -254,6 +254,25 @@ export function errorPatterns(db, days = 60) {
   return { byCategory, recurringConcepts, blindReview: { reviewed: blind.n, corrected: blind.fixed || 0 } };
 }
 
+/** Most frequent miss tags over today and the six days before it (local dates), with the takeaways written on those misses. */
+export function weekErrorTypes(db, now = new Date(), limit = 3) {
+  const start = new Date(now); start.setDate(start.getDate() - 6);
+  const from = today(start), to = today(now);
+  const rows = db.prepare(`SELECT e.category, a.attempted_at, m.takeaway FROM error_classification e JOIN missed_review m ON m.id=e.missed_id
+    JOIN question_attempt a ON a.id=m.attempt_id WHERE a.correct=0`).all()
+    .map(r => ({ ...r, at: parseUTC(r.attempted_at) })).filter(r => { const d = today(r.at); return d >= from && d <= to; }).sort((a, b) => b.at - a.at);
+  const tags = new Map();
+  for (const r of rows) {
+    const t = tags.get(r.category) || { category: r.category, count: 0, latest: +r.at, takeaways: [] };
+    t.count++;
+    const note = r.takeaway?.trim();
+    if (note && !t.takeaways.includes(note)) t.takeaways.push(note);
+    tags.set(r.category, t);
+  }
+  return { from, to, tags: [...tags.values()].sort((a, b) => b.count - a.count || b.latest - a.latest || a.category.localeCompare(b.category))
+    .slice(0, limit).map(({ latest, ...t }) => t) };
+}
+
 // ---------- mastery ----------
 export function conceptMastery(db, now = new Date()) {
   const rows = db.prepare(`SELECT c.id, c.name, c.topic_id, t.section, c.subject_id, c.verification,

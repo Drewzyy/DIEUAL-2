@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import { tx } from '../db.js';
 import { today, daysBetween } from './services.js';
+import { AAMC_QBANK_RE } from './qbankNames.js';
 
 const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 32);
 const NOW = () => new Date().toISOString();
@@ -138,7 +139,7 @@ function matcherFor(name, kind) {
   if (/pankow/.test(low)) return label(/pankow/i, null, { deck: 'pankow' });
   if (/essential equations/.test(low)) return label(/essential\s*equations/i, null, { deck: 'equations' });
   if (/section bank/.test(low)) return label(/section\s*bank/i, 'aamc');
-  if (/aamc.*cars|cars.*(qb|question bank)/.test(low)) return label(/AAMC\s*CARS/i, 'aamc');
+  if (/aamc.*cars|cars.*(qb|q-?bank|question bank)/.test(low)) return label(new RegExp(`AAMC\\s*CARS|${AAMC_QBANK_RE.source}`, 'i'), 'aamc');
   if (/sample (test|exam)/.test(low)) return label(/AAMC\s*sample|sample\s*(test|exam)/i, 'aamc', { exam: true });
   const re = new RegExp(n.split(/\s+/).map(esc).join('\\s*') + (/\w$/.test(n) ? '\\b' : ''), 'i');
   return label(re, /aamc/.test(low) ? 'aamc' : null, { exam: kind === 'exam' });

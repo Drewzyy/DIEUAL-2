@@ -4,6 +4,7 @@ import { tx } from '../db.js';
 import { getProfile, today as isoToday, weakTopics, sectionSummary } from './services.js';
 import { rolloverEligible } from './plan.js';
 import { fullLengthSlots, reviewDates } from './calendarPlan.js';
+import { AAMC_QBANK_RE } from './qbankNames.js';
 
 export const DEFAULT_HOURS = [3, 4, 4, 4, 4, 4, 6]; // Sun..Sat (same numbering as profile.rest_days)
 export const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -13,7 +14,7 @@ export const DEFAULT_PHASES = [
   { id: 'jan', label: 'January: UWorld + Anki', from: '2027-01-01', to: '2027-01-31', allow: ['uworld', 'anki'] },
   { id: 'feb', label: 'February: review + full-lengths', from: '2027-02-01', to: '2027-02-11', allow: null }, // null = existing plan logic, anything goes
 ];
-const QPACK_RE = /q-?packs?\b|question\s*packs?|section\s*bank|aamc[^,;]*\bqb\b/i;
+const QPACK_RE = /q-?packs?\b|question\s*packs?|section\s*bank/i;
 const BASE_PRIORITY = { fl: 60, qpack: 55, uworld: 50, anki: 45, review: 40, cars: 35, read: 25 };
 const iso = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
 const dowOf = d => new Date(d + 'T00:00:00Z').getUTCDay();
@@ -23,7 +24,7 @@ const bad = m => Object.assign(new Error(m), { status: 400 });
 const getSetting = (db, k) => { const r = db.prepare('SELECT value FROM plan_setting WHERE key=?').get(k); try { return r ? JSON.parse(r.value) : null; } catch { return null; } };
 const putSetting = (db, k, v) => db.prepare("INSERT INTO plan_setting(key,value,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at").run(k, JSON.stringify(v));
 
-export const effectiveCat = it => (it.cat === 'qpack' || QPACK_RE.test(it.label || '')) ? 'qpack' : (it.cat || 'other');
+export const effectiveCat = it => (it.cat === 'qpack' || QPACK_RE.test(it.label || '') || AAMC_QBANK_RE.test(it.label || '')) ? 'qpack' : (it.cat || 'other');
 const isDueReviews = it => it.cat === 'anki' && /due reviews/i.test(it.label || '');
 
 /** Estimated minutes for a task, from its label and category (heuristic; there is no stored duration). */

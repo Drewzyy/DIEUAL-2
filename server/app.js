@@ -174,6 +174,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/missed/archive-old', ({ body }) => S.archiveOldMissed(db, { days: +body?.days || 3 }));
   on('PUT', '/api/missed/:id', ({ params, body }) => S.reviewMissed(db, +params.id, body));
   on('GET', '/api/patterns', () => S.errorPatterns(db));
+  on('GET', '/api/errors/week', () => S.weekErrorTypes(db));
   on('POST', '/api/review/start', ({ body }) => startReview(db, body.attempt_id));
   on('POST', '/api/review/:id/finish', ({ params, body }) => finishReview(db, +params.id, { understood: body.understood }));
   on('GET', '/api/review/target', () => reviewTarget(db));
