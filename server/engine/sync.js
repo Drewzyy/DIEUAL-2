@@ -2,6 +2,9 @@
 // Each device writes ONE file it alone owns: <vault>/MCAT Ascend Sync/<device>.md (a full snapshot, JSON in a code block).
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
+// Every write carries a random nonce. A file under one of our ids with a nonce we never wrote means a second data folder (a copy of
+// this one) shares the id: it is imported as another device, and if it is our current id we take a new one. A file whose exported_at
+// is not newer than the one already imported from that device is skipped.
 // Merge rules: attempts are a union. Profile, resources, missed reviews, timed question reviews, exams, sessions, generated questions,
 // question records, plan items, daily reflections and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins.
 // Attempt edits: newest edit wins. Resource, attempt, exam and reflection deletes travel as tombstones. XP: each device's file is its whole
@@ -18,17 +21,63 @@ import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
 
 export const SYNC_DIR = 'MCAT Ascend Sync';
 const FORMAT = 1;
+const isUid = s => /^[0-9a-f]{32}$/.test(s || '');
 const iso = s => { if (!s) return '1970-01-01T00:00:00.000Z'; const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); return isNaN(d) ? '1970-01-01T00:00:00.000Z' : d.toISOString(); };
 
 // The id is made once and kept: renaming the computer must not start a second file whose contents come back as "another device".
 export function deviceInfo(db) {
   let id = getMeta(db, 'device_id');
-  if (!id) { id = crypto.randomBytes(6).toString('hex'); setMeta(db, 'device_id', id); }
+  if (!id) { id = newId(); setMeta(db, 'device_id', id); }
   if (!pastIds(db).includes(id)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), id]));
+  seedOldIds(db, id);
   return { id, name: getMeta(db, 'device_name') || os.hostname() };
 }
 /** Every id this data folder has ever written under. Files with these ids are never imported. */
 const pastIds = db => JSON.parse(getMeta(db, 'device_ids') || '[]');
+const newId = () => crypto.randomBytes(6).toString('hex');
+
+// Builds up to 0.15.74 took a new id when the hostname changed (and stored device_host) without recording the old one, so this
+// folder's earlier files were read back as another device. Runs once, before any copied folder could be told apart by nonce.
+function seedOldIds(db, current) {
+  if (getMeta(db, 'device_ids_seeded')) return;
+  tx(db, () => {
+    const host = getMeta(db, 'device_host');
+    const names = new Set([host, os.hostname(), getMeta(db, 'device_name')].filter(Boolean).map(n => n.toLowerCase()));
+    const old = host ? db.prepare('SELECT device, name FROM sync_device WHERE device != ?').all(current).filter(r => names.has(String(r.name).toLowerCase())) : [];
+    for (const { device } of old) {
+      if (!pastIds(db).includes(device)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), device]));
+      db.prepare('DELETE FROM sync_device WHERE device=?').run(device);
+      // bare row numbers from the old file could not be matched to our own rows, so they were counted a second time
+      db.prepare('DELETE FROM xp_event WHERE ref GLOB ?').run(`old-*@${device}`);
+    }
+    setMeta(db, 'device_ids_seeded', '1');
+  });
+}
+
+const NONCES_KEPT = 500; // enough that an older copy of our own file, restored by a cloud drive, is still recognised
+const writtenNonces = db => JSON.parse(getMeta(db, 'sync_nonces') || '[]');
+/** The nonce in a sync file's header (null for files from older versions, or no file). */
+function fileNonce(file) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } // unreadable is not "ours": don't write over it
+  try {
+    const buf = Buffer.alloc(2048), head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+    return /^---\n[\s\S]*?\nnonce: ([0-9a-f]+)\n/.exec(head)?.[1] ?? null;
+  } finally { fs.closeSync(fd); }
+}
+const notOurWrite = (db, nonce) => !!nonce && !writtenNonces(db).includes(nonce);
+function rotateId(db) {
+  const id = newId();
+  setMeta(db, 'device_id', id);
+  setMeta(db, 'sync_warning', 'Another copy of this data folder was syncing under the same device id (a copied data folder or a restored backup). ' +
+    'This one now writes its own file and the other is read as a separate device. Rename one of them so you can tell them apart.');
+  deviceInfo(db);
+}
+/** Never write over a file another data folder put under our id. */
+function claimOwnFile(db, dir) {
+  const { id } = deviceInfo(db);
+  if (notOurWrite(db, fileNonce(path.join(dir, `${id}.md`)))) rotateId(db);
+}
 
 // XP refs that name a local row id are sent by the row's uid, and turned back into the receiver's id on arrival.
 const XP_REF = { attempt: 'question_attempt', review: 'missed_review', resolve: 'missed_review', session: 'study_session' };
@@ -136,10 +185,16 @@ export function exportSnapshot(db) {
 
 /** Atomically write this device's snapshot into the vault. */
 export function writeSyncFile(db, vaultDir) {
-  const snap = exportSnapshot(db);
   const dir = path.join(vaultDir, SYNC_DIR);
   fs.mkdirSync(dir, { recursive: true });
-  const body = `---\nmcat-ascend-sync: ${FORMAT}\ndevice: ${snap.device}\nname: ${JSON.stringify(snap.name)}\nexported_at: ${snap.exported_at}\n---\n` +
+  claimOwnFile(db, dir);
+  const snap = exportSnapshot(db);
+  // strictly increasing, so a clock set back does not make other devices skip our files
+  const last = Date.parse(getMeta(db, 'sync_last_export') || '') || 0;
+  snap.exported_at = new Date(Math.max(Date.now(), last + 1)).toISOString();
+  const nonce = crypto.randomBytes(8).toString('hex');
+  setMeta(db, 'sync_nonces', JSON.stringify([...writtenNonces(db), nonce].slice(-NONCES_KEPT))); // before the file exists, so a crash cannot orphan it
+  const body = `---\nmcat-ascend-sync: ${FORMAT}\nnonce: ${nonce}\ndevice: ${snap.device}\nname: ${JSON.stringify(snap.name)}\nexported_at: ${snap.exported_at}\n---\n` +
     `MCAT Ascend sync data for **${snap.name}**. Written automatically; do not edit. Deleting it removes nothing from other devices.\n\n` +
     '```json\n' + JSON.stringify(snap) + '\n```\n';
   const file = path.join(dir, `${snap.device}.md`), tmp = path.join(dir, `.${snap.device}.tmp`);
@@ -160,16 +215,26 @@ export function parseSyncFile(text) {
 export function importSyncFiles(db, vaultDir, { force = false } = {}) {
   const dir = path.join(vaultDir, SYNC_DIR);
   deviceInfo(db);
-  const mine = new Set(pastIds(db)), report = [];
+  const report = [];
   if (!fs.existsSync(dir)) return report;
+  claimOwnFile(db, dir);
   for (const f of fs.readdirSync(dir)) {
-    if (!f.endsWith('.md') || mine.has(f.slice(0, -3))) continue;
-    const abs = path.join(dir, f), mtime = fs.statSync(abs).mtimeMs;
-    const known = db.prepare('SELECT file_mtime FROM sync_device WHERE device=?').get(f.slice(0, -3));
-    if (!force && known?.file_mtime === mtime) continue;
+    if (!f.endsWith('.md')) continue;
     try {
+      const abs = path.join(dir, f), foreign = notOurWrite(db, fileNonce(abs));
+      if (pastIds(db).includes(f.slice(0, -3)) && !foreign) continue;
+      const mtime = fs.statSync(abs).mtimeMs;
+      const known = db.prepare('SELECT file_mtime FROM sync_device WHERE device=?').get(f.slice(0, -3));
+      if (!force && known?.file_mtime === mtime) continue;
       const snap = parseSyncFile(fs.readFileSync(abs, 'utf8'));
-      if (mine.has(snap.device)) continue;
+      if (pastIds(db).includes(snap.device) && !foreign) continue;
+      if (snap.device === deviceInfo(db).id) rotateId(db); // a sync service's "conflicted copy" from a second writer
+      const seen = db.prepare('SELECT exported_at FROM sync_device WHERE device=?').get(snap.device);
+      if (seen?.exported_at && !(iso(snap.exported_at) > iso(seen.exported_at))) { // an older or partly synced copy
+        db.prepare('UPDATE sync_device SET file_mtime=? WHERE device=?').run(mtime, snap.device);
+        report.push({ device: snap.device, name: snap.name, added: 0, updated: 0 });
+        continue;
+      }
       const counts = mergeSnapshot(db, snap);
       db.prepare(`INSERT INTO sync_device(device,name,file_mtime,last_import,exported_at) VALUES (?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET
         name=excluded.name,file_mtime=excluded.file_mtime,last_import=excluded.last_import,exported_at=excluded.exported_at`).run(snap.device, snap.name, mtime, new Date().toISOString(), snap.exported_at);
@@ -226,15 +291,20 @@ export function mergeSnapshot(db, s) {
     const qid = new Map();
     for (const q of s.questions || []) {
       let l = db.prepare('SELECT id FROM question_record WHERE uid=?').get(q.uid);
-      if (!l && q.external_id) l = db.prepare('SELECT id FROM question_record WHERE source=? AND external_id=?').get(q.source, q.external_id);
+      // Older versions numbered generated questions per device, so a number never identifies one. A question's uid does.
+      if (!l && q.external_id && (q.source !== 'generated' || isUid(q.external_id))) l = db.prepare('SELECT id FROM question_record WHERE source=? AND external_id=?').get(q.source, q.external_id);
       if (!l) {
         const okConcept = !q.concept_id || db.prepare('SELECT 1 FROM concept WHERE id=?').get(q.concept_id);
         l = { id: Number(db.prepare('INSERT INTO question_record(source,external_id,concept_id,topic_id,section,question_type,stem_note,topic_label,pct_others,created_at,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(q.source, q.external_id, okConcept ? q.concept_id : null, q.topic_id, q.section, q.question_type, q.stem_note, q.topic_label ?? null, q.pct_others ?? null, q.created_at, q.uid, q.updated_at).lastInsertRowid) };
+          .run(q.source, q.source === 'generated' && !isUid(q.external_id) ? null : q.external_id, okConcept ? q.concept_id : null, q.topic_id, q.section, q.question_type, q.stem_note, q.topic_label ?? null, q.pct_others ?? null, q.created_at, q.uid, q.updated_at).lastInsertRowid) };
         c.added++;
       }
-      // generated questions are numbered per device, so two records that only share the number are not the same question
-      else if ((q.source !== 'generated' || db.prepare('SELECT 1 FROM question_record WHERE id=? AND uid=?').get(l.id, q.uid)) && mergeQuestion(db, l.id, q)) c.updated++;
+      else {
+        if (mergeQuestion(db, l.id, q)) c.updated++;
+        // the other device has since worked out which generated question this record is
+        const have = q.source === 'generated' && isUid(q.external_id) && db.prepare('SELECT external_id, updated_at FROM question_record WHERE id=?').get(l.id);
+        if (have && !isUid(have.external_id) && !db.prepare("SELECT 1 FROM question_record WHERE source='generated' AND external_id=?").get(q.external_id)) { setAt(db, 'question_record', l.id, { external_id: q.external_id }, have.updated_at); c.updated++; }
+      }
       qid.set(q.uid, l.id);
     }
     const aid = uid => db.prepare('SELECT id FROM question_attempt WHERE uid=?').get(uid)?.id;
@@ -365,7 +435,7 @@ export function mergeSnapshot(db, s) {
       ON CONFLICT(key) DO UPDATE SET type=excluded.type,day=excluded.day,title=excluded.title,device=excluded.device,sent_at=excluded.sent_at,updated_at=excluded.updated_at WHERE excluded.sent_at < discord_sent.sent_at`)
       .run(d.key, d.type, d.day, d.title ?? null, d.device, d.sent_at, d.updated_at ?? d.sent_at).changes;
     // after the rows its refs point at
-    if (s.xp && replaceXp(db, s.device, s.xp, dead)) c.updated++;
+    if (s.xp?.length && replaceXp(db, s.device, s.xp, dead)) c.updated++;
     if (c.added || c.updated) { rebuildConceptStates(db); reclassifyMisses(db); } // a file from an older app carries no types
   });
   return c;
@@ -380,7 +450,8 @@ export function startSyncLoop(app, { intervalMs = 20000 } = {}) {
     try {
       const rep = importSyncFiles(app.db, vault);
       if (rep.some(r => r.added || r.updated)) dirty = true;
-      if (dirty) { writeSyncFile(app.db, vault); dirty = false; }
+      // no file under our id yet (it was just rotated): write one
+      if (dirty || !fs.existsSync(path.join(vault, SYNC_DIR, `${deviceInfo(app.db).id}.md`))) { writeSyncFile(app.db, vault); dirty = false; }
       const bad = rep.find(r => r.error);
       setMeta(app.db, 'sync_last_error', bad ? `${bad.file}: ${bad.error}` : '');
     } catch (e) { setMeta(app.db, 'sync_last_error', e.message); }
@@ -393,6 +464,7 @@ export function startSyncLoop(app, { intervalMs = 20000 } = {}) {
 export function syncStatus(db, vaultDir) {
   const me = deviceInfo(db);
   return { enabled: getMeta(db, 'sync_enabled') !== '0', device: me, folder: vaultDir ? path.join(vaultDir, SYNC_DIR) : null,
-    last_export: getMeta(db, 'sync_last_export') || null, last_error: getMeta(db, 'sync_last_error') || null,
-    others: db.prepare('SELECT device, name, last_import, exported_at FROM sync_device ORDER BY exported_at DESC').all().filter(o => !pastIds(db).includes(o.device)) };
+    last_export: getMeta(db, 'sync_last_export') || null, last_error: getMeta(db, 'sync_last_error') || null, warning: getMeta(db, 'sync_warning') || null,
+    // a row under a past id of ours is a real other device: our own files are never imported
+    others: db.prepare('SELECT device, name, last_import, exported_at FROM sync_device WHERE device != ? ORDER BY exported_at DESC').all(me.id) };
 }

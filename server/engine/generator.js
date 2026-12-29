@@ -41,7 +41,7 @@ function validateShape(g) {
 /** Student-facing view never includes the key. */
 export function listGenerated(db, { concept_id, status = 'verified' } = {}) {
   return db.prepare(`SELECT g.id, g.concept_id, c.name concept_name, g.mode, g.difficulty, g.passage, g.stem, g.choices, g.created_at,
-    (SELECT count(*) FROM question_record q JOIN question_attempt a ON a.question_id=q.id WHERE q.source='generated' AND q.external_id=CAST(g.id AS TEXT)) attempts
+    (SELECT count(*) FROM question_record q JOIN question_attempt a ON a.question_id=q.id WHERE q.source='generated' AND q.external_id=g.uid) attempts
     FROM generated_question g JOIN concept c ON c.id=g.concept_id WHERE g.status=? ${concept_id ? 'AND g.concept_id=?' : ''} ORDER BY g.id DESC`)
     .all(...[status, concept_id].filter(Boolean)).map(r => ({ ...r, choices: JSON.parse(r.choices) }));
 }

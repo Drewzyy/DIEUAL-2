@@ -35,7 +35,7 @@ export function buildSet(db, { section, concept_ids, count = 10, timed = true, t
   if (section) { where.push('t.section=?'); args.push(section); }
   if (ids.length) { where.push(`g.concept_id IN (${ids.map(() => '?').join(',')})`); args.push(...ids); }
   const pool = db.prepare(`SELECT g.id, t.section, g.concept_id,
-      (SELECT count(*) FROM question_record q JOIN question_attempt a ON a.question_id=q.id WHERE q.source='generated' AND q.external_id=CAST(g.id AS TEXT)) seen
+      (SELECT count(*) FROM question_record q JOIN question_attempt a ON a.question_id=q.id WHERE q.source='generated' AND q.external_id=g.uid) seen
     FROM generated_question g JOIN concept c ON c.id=g.concept_id JOIN topic t ON t.id=c.topic_id JOIN generated_answer_key k ON k.question_id=g.id
     WHERE ${where.join(' AND ')}`).all(...args);
   need(pool.length > 0, 'There are no verified questions for that choice. ' + EMPTY_HELP);
@@ -115,12 +115,12 @@ export function finishSet(db, setId, { elapsed_sec } = {}) {
   return tx(db, () => {
     const s = db.prepare('SELECT * FROM exam_set WHERE id=?').get(setId);
     need(s, 'set not found'); need(s.status === 'in_progress', 'this set is already finished');
-    const rows = db.prepare(`SELECT i.*, k.answer FROM exam_set_item i JOIN generated_answer_key k ON k.question_id=i.generated_id WHERE i.set_id=? ORDER BY i.idx`).all(setId);
+    const rows = db.prepare(`SELECT i.*, k.answer, g.uid generated_uid FROM exam_set_item i JOIN generated_answer_key k ON k.question_id=i.generated_id JOIN generated_question g ON g.id=i.generated_id WHERE i.set_id=? ORDER BY i.idx`).all(setId);
     let correct = 0;
     for (const r of rows) {
       const ok = r.choice != null && r.choice === r.answer; if (ok) correct++;
       if (r.choice == null) continue; // unanswered questions count as wrong in the score but are not logged as attempts
-      const rec = recordAttempt(db, { source: 'generated', external_id: String(r.generated_id), concept_id: r.concept_id, correct: ok, confidence: r.confidence ?? undefined,
+      const rec = recordAttempt(db, { source: 'generated', external_id: r.generated_uid, concept_id: r.concept_id, correct: ok, confidence: r.confidence ?? undefined,
         seconds: r.seconds > 0 && r.seconds <= 3600 ? r.seconds : undefined, my_answer: r.choice, correct_answer: r.answer, attempted_at: r.answered_at || undefined });
       db.prepare('UPDATE exam_set_item SET attempt_id=?, missed_id=? WHERE id=?').run(rec.attempt_id, rec.missed_id, r.id);
     }

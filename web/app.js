@@ -787,13 +787,14 @@ function practiceItem(q) {
   const box = h('div', { class: 'card', style: { margin: '10px 0', background: 'var(--panel-2)' } });
   const choices = Object.entries(q.choices).map(([k, t]) => h('button', { class: 'choice', onclick: async () => {
     if (!conf) return toast('Rate your confidence first (1 guess to 4 certain), then choose. It is recorded before the answer is shown.');
+    choices.forEach(b => { b.disabled = true; }); // one answer per question: nothing else can be posted while this one is in flight
     try {
       const r = await api(`/generated/${q.id}/answer`, { method: 'POST', body: { choice: k, confidence: conf, seconds: Math.round((Date.now() - start) / 1000) } });
       choices.forEach(b => { b.disabled = true; const key = b.dataset.k; if (key === r.answer) b.classList.add('correct'); else if (key === k) b.classList.add('wrong'); });
       box.append(h('p', {}, h('b', {}, r.correct ? 'Correct. ' : 'Not quite. '), r.explanation), ...Object.entries(r.distractor_notes).map(([dk, dn]) => h('div', { class: 'why' }, `${dk}: ${dn}`)),
         r.correct ? null : h('button', { onclick: () => openTutor('Why was I wrong on this question?', { screen: 'questions', concept_name: q.concept_name, mode: 'practice', attempted: true, confidence: conf,
           question: `${q.passage ? 'Passage: ' + q.passage + '\n' : ''}Question: ${q.stem}\n${Object.entries(q.choices).map(([ck, ct]) => `${ck}. ${ct}`).join('\n')}\nStudent answered: ${k}. Key: ${r.answer}.` }) }, 'Why was I wrong?'));
-    } catch (e) { fail(e); } }, 'data-k': k }, `${k}. ${t}`));
+    } catch (e) { choices.forEach(b => { b.disabled = false; }); fail(e); } }, 'data-k': k }, `${k}. ${t}`));
   box.append(h('div', { class: 'row between' }, h('span', { class: 'tag' }, q.concept_name), h('span', { class: 'tag' }, `${q.mode} · d${q.difficulty}`)),
     q.passage ? h('p', { class: 'note-body' }, q.passage) : null, h('p', { style: { fontWeight: 560 } }, q.stem),
     h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Confidence'), h('select', { style: { width: 'auto' }, 'aria-label': 'Confidence before answering', onchange: e => (conf = +e.target.value || null) }, h('option', { value: '' }, 'rate first…'), [1, 2, 3, 4].map(n => h('option', { value: n }, `${n} · ${CONF_LABELS[n]}`)))), ...choices); // spread: DOM append() would stringify an array (the choices were not clickable before)
@@ -950,7 +951,7 @@ function tuneUpCard(m) {
   const done = m.status === 'resolved';
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between' },
-      h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · correct · conf ${m.confidence ?? '—'}${m.seconds ? ` · ${m.seconds}s` : ''}`)),
+      h('div', {}, h('b', {}, m.concept_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id && m.source !== 'generated' ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · correct · conf ${m.confidence ?? '—'}${m.seconds ? ` · ${m.seconds}s` : ''}`)),
       h('span', { class: 'tag ' + (done ? 'good' : 'warn') }, done ? 'Tuned up' : '528 tune-up')),
     h('div', { style: { marginTop: '10px' } },
       h('div', {}, h('label', {}, 'Mindset: how did it feel, and how would a 528 scorer feel?'), h('input', { 'data-k': 'mindset', value: m.mindset || '', placeholder: 'calm, second-guessed, overthought…' })),
@@ -1092,7 +1093,7 @@ function missedCard(m, target, dueItem) {
     reviewBox(m, target), coachEl, cardForm);
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
-      h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
+      h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id && m.source !== 'generated' ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
       h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag', 'data-testid': 'miss-type', title: m.category_source === 'auto' ? 'Read from your own note. Change it under Full diagnosis.' : '' }, catLabel(c))), h('span', { class: 'tag ' + st[0] }, st[1]))), dueItem && !m.concept_id ? tagRow(m, dueItem.suggestions || []) : null, m.needs_reason ? reasonPicker(m.id) : null, quick, body);
   keepDraft(card, m, cats);
   return card;
@@ -1287,6 +1288,7 @@ async function syncCard() {
         toast(`Synced. ${n} change${n === 1 ? '' : 's'} from ${r.imported.length} other device${r.imported.length === 1 ? '' : 's'}.`); go('obsidian'); } catch (e) { fail(e); } } }, 'Sync now'),
       h('label', { class: 'row', style: { gap: '6px', margin: 0 } }, h('input', { type: 'checkbox', checked: st.enabled, style: { width: 'auto' }, onchange: async e => { await api('/sync', { method: 'PUT', body: { enabled: e.target.checked } }); toast(e.target.checked ? 'Auto-sync on' : 'Auto-sync off'); } }), 'Auto-sync')),
     h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, `Last saved to vault: ${ago(st.last_export)}`),
+    st.warning ? h('div', { class: 'bad', style: { fontSize: '12px' } }, st.warning) : null,
     st.last_error ? h('div', { class: 'bad', style: { fontSize: '12px' } }, 'Last error: ' + st.last_error) : null,
     h('h3', {}, 'Other devices'), st.others.length ? h('table', {}, st.others.map(o => h('tr', {}, h('td', {}, o.name), h('td', { class: 'muted' }, `their last save ${ago(o.exported_at)}`), h('td', { class: 'muted' }, `merged ${ago(o.last_import)}`))))
       : h('div', { class: 'muted' }, 'None seen yet. Install MCAT Ascend on another device and link it to this same vault.'));
@@ -1543,7 +1545,7 @@ VIEWS.topic = async id => {
   const row = p => h('div', { class: 'practice-row', 'data-attempt': p.attempt_id, style: { padding: '10px 0', borderBottom: '1px solid var(--line)' } },
     h('div', { class: 'row between' }, h('b', {}, p.concept_name || 'Unassigned concept'),
       h('span', { class: 'tag' }, p.reviewed ? `Reviewed: ${p.understood}` : 'Not reviewed')),
-    h('div', { class: 'muted', style: { fontSize: '12px' } }, `${p.source}${p.external_id ? ' · ' + p.external_id : ''} · ${fmtDate(p.attempted_at)} · chose ${p.my_answer || '?'}, key ${p.correct_answer || '?'} · conf ${p.confidence ?? '—'}`),
+    h('div', { class: 'muted', style: { fontSize: '12px' } }, `${p.source}${p.external_id && p.source !== 'generated' ? ' · ' + p.external_id : ''} · ${fmtDate(p.attempted_at)} · chose ${p.my_answer || '?'}, key ${p.correct_answer || '?'} · conf ${p.confidence ?? '—'}`),
     p.stem_note ? h('div', {}, p.stem_note) : null,
     reviewBox({ attempt_id: p.attempt_id }, target, redraw));
   return page(`${d.topic.id} · ${d.topic.name}`, 'topic', SECTION_NAMES[d.topic.section] || d.topic.section,

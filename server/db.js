@@ -565,6 +565,30 @@ export const MIGRATIONS = [
   END;
   CREATE INDEX idx_attempt_idem_key ON question_attempt(idem_key) WHERE idem_key IS NOT NULL;
   `,
+  // 25: a generated question's record is keyed by the question's uid, not its row number (each device numbers its own, so sync merged
+  // different questions). A numbered record is re-keyed only when it is clear which question it was: a practice set here links them, or
+  // the question with that number has the same concept, every answer's key matches, and it existed when answered. Others keep the number
+  // and count for no question. The touch trigger is lifted so this is not mistaken for a newer edit.
+  `
+  DROP TRIGGER trg_question_record_touch;
+  UPDATE OR IGNORE question_record SET external_id = coalesce(
+    (SELECT CASE WHEN count(DISTINCT i.generated_id) = 1 THEN max(g.uid) END FROM question_attempt a
+      JOIN exam_set_item i ON i.attempt_id = a.id JOIN generated_question g ON g.id = i.generated_id WHERE a.question_id = question_record.id),
+    external_id)
+    WHERE source = 'generated' AND external_id NOT GLOB '*[^0-9]*';
+  UPDATE OR IGNORE question_record SET external_id = coalesce(
+    (SELECT g.uid FROM generated_question g JOIN generated_answer_key k ON k.question_id = g.id
+      WHERE CAST(g.id AS TEXT) = question_record.external_id AND g.concept_id IS question_record.concept_id
+        AND EXISTS (SELECT 1 FROM question_attempt a WHERE a.question_id = question_record.id)
+        AND NOT EXISTS (SELECT 1 FROM question_attempt a WHERE a.question_id = question_record.id
+          AND (a.correct_answer IS NOT k.answer OR julianday(a.attempted_at) < julianday(g.created_at)))
+        AND NOT EXISTS (SELECT 1 FROM question_attempt a JOIN exam_set_item i ON i.attempt_id = a.id WHERE a.question_id = question_record.id)),
+    external_id)
+    WHERE source = 'generated' AND external_id NOT GLOB '*[^0-9]*';
+  CREATE TRIGGER trg_question_record_touch AFTER UPDATE ON question_record WHEN NEW.updated_at IS OLD.updated_at BEGIN
+    UPDATE question_record SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
+  END;
+  `,
 ];
 
 export function openDb(file) {

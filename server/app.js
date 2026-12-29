@@ -311,7 +311,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/sync/now', () => { const imported = importSyncFiles(db, vaultDir, { force: true }); const written = writeSyncFile(db, vaultDir); return { imported, written, ...syncStatus(db, vaultDir) }; });
   on('PUT', '/api/sync', ({ body }) => {
     if ('enabled' in body) setMeta(db, 'sync_enabled', body.enabled ? '1' : '0');
-    if (body.device_name != null) { const n = String(body.device_name).trim().slice(0, 40); if (!n) err(400, 'name required'); setMeta(db, 'device_name', n); }
+    if (body.device_name != null) { const n = String(body.device_name).trim().slice(0, 40); if (!n) err(400, 'name required'); setMeta(db, 'device_name', n); setMeta(db, 'sync_warning', ''); }
     sync?.runNow(); return syncStatus(db, vaultDir);
   });
   on('GET', '/api/tutor/route', ({ query }) => ({ tier: routeModel(query.get('q') || '') }));
@@ -319,9 +319,9 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('GET', '/api/generated', ({ query }) => listGenerated(db, { concept_id: query.get('concept') || undefined, status: query.get('status') || 'verified' }));
   on('POST', '/api/generated/:id/answer', ({ params, body }) => {
     const key = revealKey(db, +params.id); if (!key) err(404, 'not found');
-    const g = db.prepare('SELECT concept_id FROM generated_question WHERE id=?').get(+params.id);
+    const g = db.prepare('SELECT uid, concept_id FROM generated_question WHERE id=?').get(+params.id);
     const correct = body.choice === key.answer;
-    const rec = S.recordAttempt(db, { source: 'generated', external_id: String(params.id), concept_id: g.concept_id, correct, confidence: body.confidence, seconds: body.seconds > 0 && body.seconds <= 3600 ? body.seconds : undefined, my_answer: body.choice, correct_answer: key.answer });
+    const rec = S.recordAttempt(db, { source: 'generated', external_id: g.uid, concept_id: g.concept_id, correct, confidence: body.confidence, seconds: body.seconds > 0 && body.seconds <= 3600 ? body.seconds : undefined, my_answer: body.choice, correct_answer: key.answer });
     return { correct, ...key, distractor_notes: JSON.parse(key.distractor_notes || '{}'), ...rec };
   });
   // Practice exam sets (verified generated questions only). The key stays server-side until a set is finished.
