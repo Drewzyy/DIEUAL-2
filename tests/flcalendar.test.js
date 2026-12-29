@@ -8,6 +8,7 @@ import { buildCandidates, generateMission } from '../server/engine/missions.js';
 import { reoptimizePlan, setPlanSettings, uworldPace, uworldFinishBy } from '../server/engine/planReopt.js';
 
 const EXAM = '2027-02-12';
+const later = { now: new Date('2027-03-01T00:00:00Z') }; // these records are dated after the real clock
 const at = d => new Date(`${d}T17:00:00Z`);
 const gap = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000;
 function build(items = [], { from = '2027-01-01', hours = 6 } = {}) {
@@ -19,7 +20,7 @@ function build(items = [], { from = '2027-01-01', hours = 6 } = {}) {
   return db;
 }
 const dateOf = (db, uid) => db.prepare('SELECT date FROM plan_item WHERE uid=?').get(uid).date;
-const miss = (db, source, when, correct = false) => S.recordAttempt(db, { source, correct, confidence: 3, attempted_at: `${when}T18:00:00Z` });
+const miss = (db, source, when, correct = false) => S.recordAttempt(db, { source, correct, confidence: 3, attempted_at: `${when}T18:00:00Z` }, later);
 
 test('full-length dates count back from the exam, 7-10 days apart, around rest days', () => {
   const s = P.fullLengthSlots({ examDate: EXAM, today: '2027-01-01' });
@@ -54,7 +55,7 @@ test('the mission suggests a full-length on its counted-back date, even when it 
 test('the two days after a full-length review that exam and take fewer new questions', () => {
   const db = build();
   S.saveResource(db, { provider: 'UWorld', name: 'QBank', total_items: 1000, completed_items: 100 });
-  S.saveExam(db, { taken_on: '2027-01-15', provider: 'Blueprint', name: 'BP FL1' });
+  S.saveExam(db, { taken_on: '2027-01-15', provider: 'Blueprint', name: 'BP FL1' }, later);
   for (let i = 0; i < 9; i++) miss(db, 'blueprint', '2027-01-15');
   miss(db, 'uworld', '2027-01-15'); // not part of the exam
   const normal = buildCandidates(db, at('2027-01-20')).candidates.find(c => c.resource === 'UWorld');

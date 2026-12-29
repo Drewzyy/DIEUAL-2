@@ -21,6 +21,7 @@ const SCRIPT = {
   other: 'Next item on your plan.',
 };
 
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function step(o) { return { minutes: STAGE_MIN[o.stage] ?? 30, script: SCRIPT[o.stage] || SCRIPT.other, ...o }; }
 
 export function buildSession(db, vaultDir, now = new Date()) {
@@ -39,7 +40,7 @@ export function buildSession(db, vaultDir, now = new Date()) {
     if (i.cat === 'life') continue;
     const stage = stageOf(i.cat);
     covered.add(stage);
-    steps.push(step({ key: `plan:${i.id}`, source: 'plan', ref_id: i.id, stage, title: i.label, rollover: !!i.rollover, done: !!i.done_at, planned: plannedCount(i.label), actual: i.actual }));
+    steps.push(step({ key: `plan:${i.id}`, source: 'plan', ref_id: i.id, stage, title: i.label, date: i.date, rollover: !!i.rollover, done: !!i.done_at, planned: plannedCount(i.label), actual: i.actual }));
   }
   for (const t of mission?.tasks || []) {
     const stage = TASK_STAGE[t.kind] || 'other';
@@ -62,10 +63,14 @@ export function buildSession(db, vaultDir, now = new Date()) {
       out.push({ key: `break:${i}`, source: 'break', stage: 'break', title: 'Break', minutes: 10, script: 'Ten minute break. Stand up, get water, no phone scrolling.', done: false });
   });
   if (out.length) {
-    out.unshift({ key: 'start', source: 'start', stage: 'start', title: 'Plan check', minutes: 5,
-      script: `Today is ${date}. You have ${out.filter(s => s.source !== 'break').length} things to do, about ${Math.round(out.reduce((a, s) => a + (s.minutes || 0), 0) / 6) / 10} hours. ${anki.due_today ? `${anki.due_today} Anki cards are due.` : ''} ${openMissed ? `${openMissed} missed questions still need review.` : ''} Phone away. Let's go.`.replace(/\s+/g, ' ').trim(), done: false });
+    const things = out.filter(s => s.source !== 'break').length;
+    const start = { key: 'start', source: 'start', stage: 'start', title: 'Plan check', minutes: 5, done: false };
+    out.unshift(start);
     out.push({ key: 'reflect', source: 'reflect', stage: 'reflect', title: 'Reflection', minutes: 10,
       script: 'Last step. Make Anki cards from today\'s misses, then write one sentence: what cost you the most points today?', done: false });
+    // the same total as the list shows
+    const hours = Math.round(out.reduce((a, s) => a + (s.minutes || 0), 0) / 6) / 10;
+    start.script = `Today is ${date}. You have ${plural(things, 'thing')} to do, about ${plural(hours, 'hour')}. ${anki.due_today ? `${plural(anki.due_today, 'Anki card')} ${anki.due_today === 1 ? 'is' : 'are'} due.` : ''} ${openMissed ? `${plural(openMissed, 'missed question')} still ${openMissed === 1 ? 'needs' : 'need'} review.` : ''} Phone away. Let's go.`.replace(/\s+/g, ' ').trim();
   }
   const work = out.filter(s => !['start', 'break', 'reflect'].includes(s.source));
   return {

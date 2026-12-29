@@ -180,7 +180,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
       }
       let v, preview = null;
       try {
-        v = vet(call, { teaching: !!plan });
+        v = vet(call, { teaching: !!plan, db: toolEnv.db });
         if (v.kind === 'write' && TOOLS[v.tool].preview) preview = TOOLS[v.tool].preview(toolEnv, v.args);
       } catch (e) { if (await failed(call.tool, e.message, `(Can't do that: ${e.message}.)`)) continue; break; }
       if (v.kind !== 'read') {

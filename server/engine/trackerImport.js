@@ -74,6 +74,7 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       else if (r.topic) { const k = normalizeLabel(r.topic) ? r.topic : '(blank)'; rep.unmapped[k] = (rep.unmapped[k] || 0) + 1; }
       const section = r.section || (m.topic_id ? db.prepare('SELECT section FROM topic WHERE id=?').get(m.topic_id)?.section : null);
       const qUid = sha(r.key + '|q'), aUid = sha(r.key + '|a'), mUid = sha(r.key + '|m');
+      if (db.prepare('SELECT 1 FROM sync_tombstone WHERE uid=?').get(aUid)) { rep.skipped.push(`row ${r.rowNo}: you deleted this attempt`); continue; }
       const ext = `${r.date} B${r.block} Q${r.q ?? 'r' + r.rowNo}`;
       let q = db.prepare('SELECT id FROM question_record WHERE uid=?').get(qUid);
       if (!q) {

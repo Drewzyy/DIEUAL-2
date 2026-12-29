@@ -1,10 +1,11 @@
 // Prompt-driven schedule editing: the user types what they want, Claude (through the keyless CLI login)
 // proposes a list of add/edit/move/remove ops, the user previews them, then applies. Nothing changes until apply.
 import { tx } from '../db.js';
-import { addPlanItem, editPlanItem, removePlanItem } from './plan.js';
+import { addPlanItem, editPlanItem, removePlanItem, movePlanItem } from './plan.js';
+import { isDate, examBefore } from './services.js';
+export { movePlanItem };
 
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_OPS = 200;
 
 export function planSnapshot(db, from, days = 70) {
@@ -27,7 +28,7 @@ Allowed ops:
 {"op":"edit","id":123,"label":"new text"}
 {"op":"move","id":123,"date":"YYYY-MM-DD"}
 {"op":"remove","id":123}
-Rules: only use ids that appear in the schedule. Never touch items marked done. Never schedule before today. Keep labels short and in the same style as existing ones. Do exactly what was asked and nothing else. If the request is unclear, return no ops and explain in summary.`;
+Rules: only use ids that appear in the schedule. Never touch items marked done. Never schedule before today or after the exam date. Keep labels short and in the same style as existing ones. Do exactly what was asked and nothing else. If the request is unclear, return no ops and explain in summary.`;
 
 export function parseOps(text) {
   const s = String(text || ''); const a = s.indexOf('{'), b = s.lastIndexOf('}');
@@ -39,13 +40,14 @@ export function parseOps(text) {
 // Keep only ops that are safe to apply; describe each in plain words.
 export function validateOps(db, ops, today) {
   const ok = [], rejected = [];
+  const badDate = d => !isDate(d) || d < today ? 'bad or past date' : examBefore(db, d) ? 'after your exam date' : null;
   const get = db.prepare("SELECT id,date,label,done_at FROM plan_item WHERE id=? AND status!='dropped'");
   for (const o of ops.slice(0, MAX_OPS)) {
     const why = r => rejected.push({ op: o, reason: r });
     if (!o || typeof o !== 'object') { why('not an object'); continue; }
     if (o.op === 'add') {
       const label = String(o.label || '').trim();
-      if (!DATE.test(o.date || '') || o.date < today) { why('bad or past date'); continue; }
+      if (badDate(o.date)) { why(badDate(o.date)); continue; }
       if (!label) { why('empty label'); continue; }
       ok.push({ op: 'add', date: o.date, label: label.slice(0, 500), cat: o.cat ? String(o.cat).slice(0, 40) : null, text: `Add "${label}" on ${o.date}` });
       continue;
@@ -58,7 +60,7 @@ export function validateOps(db, ops, today) {
       if (!label || label === it.label) { why('no change'); continue; }
       ok.push({ op: 'edit', id: it.id, label: label.slice(0, 500), text: `Rename "${it.label}" to "${label}" (${it.date})` });
     } else if (o.op === 'move') {
-      if (!DATE.test(o.date || '') || o.date < today) { why('bad or past date'); continue; }
+      if (badDate(o.date)) { why(badDate(o.date)); continue; }
       if (o.date === it.date) { why('same day'); continue; }
       ok.push({ op: 'move', id: it.id, date: o.date, text: `Move "${it.label}" from ${it.date} to ${o.date}` });
     } else if (o.op === 'remove') {
@@ -76,12 +78,6 @@ export async function proposePlanChanges(db, { prompt, today, run }) {
   const { text } = await run({ system: SYSTEM, prompt: user });
   const { summary, ops } = parseOps(text);
   return { summary, ...validateOps(db, ops, today) };
-}
-
-export function movePlanItem(db, id, date) {
-  db.prepare('INSERT OR IGNORE INTO plan_day(date) VALUES (?)').run(date);
-  const idx = (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(date)?.m ?? -1) + 1;
-  return db.prepare(`UPDATE plan_item SET date=?, idx=?, orig_date=coalesce(orig_date,date), status_note='moved by you', updated_at=${NOW_SQL} WHERE id=?`).run(date, idx, id).changes;
 }
 
 // Re-validates against the current DB so a stale preview cannot apply unsafe ops.

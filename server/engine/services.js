@@ -16,7 +16,14 @@ export const lastReviewDay = examDate => isDate(examDate) ? today(new Date(new D
 const parseUTC = s => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
 export class ValidationError extends Error { constructor(m) { super(m); this.status = 400; } }
 const need = (cond, msg) => { if (!cond) throw new ValidationError(msg); };
-const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s));
+// A real calendar date (2026-02-30 is not one).
+export const isDate = s => typeof s === 'string' && /^20\d{2}-\d{2}-\d{2}$/.test(s) && (d => !isNaN(d) && d.toISOString().slice(0, 10) === s)(new Date(s + 'T00:00:00Z'));
+/** The exam date when `date` falls after it (and the exam is still ahead), else null. Nothing gets scheduled past the exam. */
+export function examBefore(db, date) {
+  const exam = db.prepare('SELECT exam_date FROM user_profile WHERE id=1').get()?.exam_date;
+  return isDate(exam) && exam >= today() && date > exam ? exam : null;
+}
+const localDay = ts => String(ts).length === 10 ? String(ts) : today(parseUTC(String(ts)));
 
 // ---------- profile ----------
 export function getProfile(db) {
@@ -105,11 +112,17 @@ export function saveResource(db, b) {
 }
 
 // ---------- questions & attempts ----------
-export function recordAttempt(db, b) {
+// `now` is the clock the date checks use (tests simulate later days).
+export function recordAttempt(db, b, { now = new Date() } = {}) {
   need(SOURCES.includes(b.source), 'unknown source');
   need(b.correct === true || b.correct === false || b.correct === 0 || b.correct === 1, 'correct must be boolean');
   if (b.confidence != null) need([1, 2, 3, 4].includes(+b.confidence), 'confidence must be 1-4');
-  if (b.attempted_at) need(!Number.isNaN(Date.parse(b.attempted_at)), 'attempted_at must be a date');
+  if (b.attempted_at) {
+    need(!Number.isNaN(Date.parse(b.attempted_at)), 'attempted_at must be a date');
+    const s = String(b.attempted_at);
+    need(s.length === 10 ? s <= today(now) : Date.parse(s) <= +now + 10 * 60000, 'attempted_at cannot be in the future');
+  }
+  checkSeconds(b.seconds);
   if (b.concept_id) need(db.prepare('SELECT 1 FROM concept WHERE id=?').get(b.concept_id), 'unknown concept');
   // unknown labels are dropped, not rejected: they come from an AI draft and must never block logging
   const qType = Q_TYPES.includes(b.question_type) ? b.question_type : null;
@@ -126,8 +139,22 @@ export function recordAttempt(db, b) {
     if (b.stem_note) db.prepare("UPDATE question_record SET stem_note=? WHERE id=? AND (stem_note IS NULL OR stem_note='')").run(String(b.stem_note).slice(0, 1000), qid);
     const at = b.attempted_at || new Date().toISOString();
     const correct = b.correct ? 1 : 0, conf = b.confidence != null ? +b.confidence : null;
-    const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning,answer_loc,where_note) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote).lastInsertRowid);
+    // The same question, on the same day, with the same result and answer is one attempt posted twice: hand back the first.
+    // A retake on another day, or with a different result or answer, is a new attempt.
+    let idemKey = null;
+    if (b.external_id) {
+      const day = localDay(at), mine = String(b.my_answer || '');
+      const prior = db.prepare("SELECT id, attempted_at FROM question_attempt WHERE question_id=? AND correct=? AND coalesce(my_answer,'')=? ORDER BY id")
+        .all(qid, correct, mine).find(a => localDay(a.attempted_at) === day);
+      if (prior) {
+        const m = db.prepare('SELECT id FROM missed_review WHERE attempt_id=?').get(prior.id);
+        const categories = m ? canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(m.id).map(x => x.category)) : [];
+        return { question_id: qid, attempt_id: prior.id, missed_id: m?.id ?? null, categories, needs_reason: !correct && !categories.length, duplicate: true };
+      }
+      idemKey = `${day}|${correct}|${mine}`;
+    }
+    const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning,answer_loc,where_note,idem_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote, idemKey).lastInsertRowid);
     const q = db.prepare('SELECT q.concept_id, coalesce(q.topic_id, c.topic_id) topic_id FROM question_record q LEFT JOIN concept c ON c.id=q.concept_id WHERE q.id=?').get(qid);
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
     // every attempt enters review: misses and guesses get diagnosed, correct answers get a 528 tune-up (mindset, strategy, time)
@@ -146,6 +173,67 @@ export function recordAttempt(db, b) {
     if (correct && conf >= 3) awardXp(db, 'correct_confident', 4, `attempt:${aid}`);
     const categories = canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(missedId).map(x => x.category));
     return { question_id: qid, attempt_id: aid, missed_id: missedId, categories, needs_reason: !correct && !categories.length };
+  });
+}
+
+function checkSeconds(v) {
+  if (v != null && v !== '') need(Number.isFinite(+v) && +v >= 0 && +v <= 3600, 'seconds must be between 0 and 3600');
+}
+
+const dropXp = (db, ...refs) => { for (const r of refs) db.prepare('DELETE FROM xp_event WHERE ref=?').run(r); };
+/** Misses that only count as resolved because of this attempt go back to waiting. */
+function reopenResolvedBy(db, attemptId) {
+  for (const m of db.prepare('SELECT id FROM missed_review WHERE resolved_by_attempt=?').all(attemptId)) {
+    db.prepare("UPDATE missed_review SET status=CASE WHEN reviewed_at IS NULL THEN 'open' ELSE 'reviewed' END, resolved_at=NULL, resolved_by_attempt=NULL WHERE id=?").run(m.id);
+    dropXp(db, `resolve:${m.id}`);
+  }
+}
+
+/** Correct a logged attempt. Only the given fields change; review state, XP and memory state follow from the new values. */
+export function updateAttempt(db, id, b) {
+  const a = db.prepare('SELECT * FROM question_attempt WHERE id=?').get(id);
+  if (!a) return null;
+  const n = { ...a };
+  if ('correct' in b) { need([true, false, 0, 1].includes(b.correct), 'correct must be boolean'); n.correct = b.correct ? 1 : 0; }
+  if ('confidence' in b) { const c = b.confidence === '' ? null : b.confidence; if (c != null) need([1, 2, 3, 4].includes(+c), 'confidence must be 1-4'); n.confidence = c == null ? null : +c; }
+  if ('seconds' in b) { checkSeconds(b.seconds); n.seconds = b.seconds == null || b.seconds === '' ? null : Math.round(+b.seconds); }
+  for (const [k, max] of [['my_answer', 200], ['correct_answer', 200], ['reasoning', 20000]]) if (k in b) n[k] = String(b[k] ?? '').slice(0, max) || null;
+  return tx(db, () => {
+    const now = new Date().toISOString();
+    db.prepare('UPDATE question_attempt SET correct=?, confidence=?, seconds=?, my_answer=?, correct_answer=?, reasoning=?, updated_at=?, edited_at=?, idem_key=NULL WHERE id=?')
+      .run(n.correct, n.confidence, n.seconds, n.my_answer, n.correct_answer, n.reasoning, now, now, id);
+    const m = db.prepare('SELECT * FROM missed_review WHERE attempt_id=?').get(id);
+    if (m && n.correct !== a.correct) {
+      db.prepare("UPDATE missed_review SET status='open', resolved_at=NULL, resolved_by_attempt=NULL, reviewed_at=NULL WHERE id=?").run(m.id);
+      dropXp(db, `review:${m.id}`, `resolve:${m.id}`);
+      if (n.correct && m.category_source === 'auto') db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(m.id);
+    }
+    if (m && !n.correct) autoClassify(db, m.id);
+    const confident = n.correct && n.confidence >= 3;
+    if (confident) awardXp(db, 'correct_confident', 4, `attempt:${id}`); else dropXp(db, `attempt:${id}`);
+    if (!n.correct || (n.confidence != null && n.confidence < 3)) reopenResolvedBy(db, id);
+    rebuildConceptStates(db);
+    const q = db.prepare('SELECT q.concept_id, coalesce(q.topic_id, c.topic_id) topic_id FROM question_record q LEFT JOIN concept c ON c.id=q.concept_id WHERE q.id=?').get(a.question_id);
+    if (n.correct) tryResolve(db, q.concept_id, id, a.attempted_at, n.confidence, q.topic_id);
+    return db.prepare('SELECT * FROM question_attempt WHERE id=?').get(id);
+  });
+}
+
+/** Remove a logged attempt and what hangs off it. The delete leaves a tombstone, so sync and re-imports do not bring it back. */
+export function deleteAttempt(db, id) {
+  if (!db.prepare('SELECT 1 FROM question_attempt WHERE id=?').get(id)) return null;
+  return tx(db, () => {
+    reopenResolvedBy(db, id);
+    for (const m of db.prepare('SELECT id FROM missed_review WHERE attempt_id=?').all(id)) {
+      dropXp(db, `review:${m.id}`, `resolve:${m.id}`);
+      db.prepare('DELETE FROM missed_review WHERE id=?').run(m.id);
+    }
+    db.prepare('DELETE FROM question_review WHERE attempt_id=?').run(id);
+    db.prepare('UPDATE exam_set_item SET attempt_id=NULL, missed_id=NULL WHERE attempt_id=?').run(id);
+    dropXp(db, `attempt:${id}`);
+    db.prepare('DELETE FROM question_attempt WHERE id=?').run(id);
+    rebuildConceptStates(db);
+    return { ok: true };
   });
 }
 
@@ -376,9 +464,10 @@ export function calibration(db) {
 }
 
 // ---------- exams ----------
-export function saveExam(db, b) {
-  need(isDate(b.taken_on), 'taken_on must be YYYY-MM-DD');
-  need(b.provider, 'provider required');
+function examFields(db, b, id = null, now = new Date()) {
+  need(isDate(b.taken_on), 'taken_on must be a real date (YYYY-MM-DD)');
+  need(b.taken_on <= today(now), 'exam date cannot be in the future');
+  need(b.provider && String(b.provider).trim(), 'provider required');
   const secs = ['cp', 'cars', 'bb', 'ps'].map(k => b[k] === '' || b[k] == null ? null : +b[k]);
   for (const s of secs) if (s != null) need(s >= 118 && s <= 132, 'section scores must be 118-132');
   let total = b.total ? +b.total : null;
@@ -388,10 +477,41 @@ export function saveExam(db, b) {
     total = sum;
   }
   need(total == null || (total >= 472 && total <= 528), 'total must be 472-528');
-  const id = Number(db.prepare('INSERT INTO exam(taken_on,provider,name,total,cp,cars,bb,ps,minutes,confidence,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-    .run(b.taken_on, b.provider, b.name || null, total, ...secs, b.minutes || null, b.confidence || null, b.notes || null).lastInsertRowid);
-  awardXp(db, 'full_length', 60, `exam:${id}`);
-  return id;
+  const same = db.prepare(`SELECT 1 FROM exam WHERE taken_on=? AND lower(trim(provider))=lower(trim(?)) AND id IS NOT ? AND total IS ?
+    AND (total IS NOT NULL OR (cp IS ? AND cars IS ? AND bb IS ? AND ps IS ?))`).get(b.taken_on, b.provider, id, total, ...(total != null ? [null, null, null, null] : secs));
+  need(!same, 'this exam is already logged (same date, provider and score)');
+  return [b.taken_on, String(b.provider).trim(), b.name || null, total, ...secs, b.minutes || null, b.confidence || null, b.notes || null];
+}
+const EXAM_COLS = ['taken_on', 'provider', 'name', 'total', 'cp', 'cars', 'bb', 'ps', 'minutes', 'confidence', 'notes'];
+// XP is for sitting an exam, once: keyed by date and provider, not by row, so re-logging it earns nothing extra.
+const examXpRef = (day, provider) => `exam:${day}|${String(provider).trim().toLowerCase()}`;
+const sameSitting = (db, day, provider) => db.prepare('SELECT count(*) n FROM exam WHERE taken_on=? AND lower(trim(provider))=lower(trim(?))').get(day, provider).n;
+export function saveExam(db, b, { now = new Date() } = {}) {
+  return tx(db, () => {
+    const vals = examFields(db, b, null, now), had = sameSitting(db, vals[0], vals[1]);
+    const id = Number(db.prepare(`INSERT INTO exam(${EXAM_COLS.join(',')}) VALUES (${EXAM_COLS.map(() => '?').join(',')})`).run(...vals).lastInsertRowid);
+    if (!had) awardXp(db, 'full_length', 60, examXpRef(vals[0], vals[1]));
+    return id;
+  });
+}
+export function updateExam(db, id, b) {
+  const old = db.prepare('SELECT * FROM exam WHERE id=?').get(id);
+  if (!old) return null;
+  const next = { ...old, ...b };
+  // new section scores replace the old total
+  if (!('total' in b) && ['cp', 'cars', 'bb', 'ps'].some(k => k in b)) next.total = null;
+  db.prepare(`UPDATE exam SET ${EXAM_COLS.map(k => k + '=?').join(',')} WHERE id=?`).run(...examFields(db, next, id), id);
+  return db.prepare('SELECT * FROM exam WHERE id=?').get(id);
+}
+export function deleteExam(db, id) {
+  const e = db.prepare('SELECT * FROM exam WHERE id=?').get(id);
+  if (!e) return null;
+  return tx(db, () => {
+    db.prepare('DELETE FROM exam WHERE id=?').run(id);
+    dropXp(db, `exam:${id}`);
+    if (!sameSitting(db, e.taken_on, e.provider)) dropXp(db, examXpRef(e.taken_on, e.provider));
+    return { ok: true };
+  });
 }
 export function examTrajectory(db) {
   const exams = db.prepare('SELECT * FROM exam ORDER BY taken_on').all();
@@ -419,11 +539,13 @@ export function saveSession(db, b) {
   return id;
 }
 
-const XP_DAILY_CAP = { correct_confident: 120, focus_session: 30, mission_task: 40 };
+const XP_DAILY_CAP = { correct_confident: 120, focus_session: 30, mission_task: 40, full_length: 60 };
 export function awardXp(db, kind, points, ref) {
   const cap = XP_DAILY_CAP[kind];
   if (cap) {
-    const got = db.prepare("SELECT coalesce(sum(points),0) p FROM xp_event WHERE kind=? AND date(occurred_at)=date('now')").get(kind).p;
+    // "today" is the same local day everywhere (today()); stored times are UTC
+    const got = db.prepare("SELECT occurred_at t, points FROM xp_event WHERE kind=? AND occurred_at >= datetime('now','-2 days')").all(kind)
+      .filter(r => localDay(r.t) === today()).reduce((a, r) => a + r.points, 0);
     points = Math.min(points, Math.max(0, cap - got));
     if (!points) return 0;
   }

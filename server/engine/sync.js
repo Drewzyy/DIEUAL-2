@@ -3,13 +3,13 @@
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
 // Merge rules: attempts, sessions, XP, generated questions are immutable (union). Profile, resources, missed reviews,
-// timed question reviews, exams, plan items and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
+// timed question reviews, exams, plan items, daily reflections and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins. Attempt edits: newest edit wins. Resource, attempt and exam deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tx, getMeta, setMeta } from '../db.js';
-import { rebuildConceptStates } from './services.js';
+import { rebuildConceptStates, deleteAttempt, deleteExam } from './services.js';
 import { reclassifyMisses } from './errorTypes.js';
 import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
 
@@ -45,7 +45,7 @@ export function exportSnapshot(db) {
     strat_notes: all('SELECT key,body,updated_at FROM strat_note'),
     questions: all('SELECT uid,source,external_id,concept_id,topic_id,section,question_type,stem_note,topic_label,pct_others,created_at,updated_at FROM question_record'),
     attempts: all(`SELECT a.uid, q.uid question_uid, a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer,
-      a.blind_review_answer, a.blind_review_correct, a.reasoning, a.updated_at FROM question_attempt a JOIN question_record q ON q.id=a.question_id`),
+      a.blind_review_answer, a.blind_review_correct, a.reasoning, a.updated_at, a.edited_at FROM question_attempt a JOIN question_record q ON q.id=a.question_id`),
     missed: missed.map(({ id, attempt_id, resolved_by_attempt, ...m }) => ({ ...m,
       resolved_by_uid: resolved_by_attempt ? db.prepare('SELECT uid FROM question_attempt WHERE id=?').get(resolved_by_attempt)?.uid : null,
       categories: cats.all(id).map(c => c.category) })),
@@ -57,6 +57,7 @@ export function exportSnapshot(db) {
     generated: all(`SELECT g.uid,g.concept_id,g.mode,g.difficulty,g.passage,g.stem,g.choices,g.status,g.verifier_notes,g.created_at,g.updated_at,
       k.answer,k.explanation,k.distractor_notes FROM generated_question g LEFT JOIN generated_answer_key k ON k.question_id=g.id`),
     tombstones: all('SELECT * FROM sync_tombstone'),
+    reflections: all('SELECT date,body,updated_at FROM reflection'),
     plan_days: all('SELECT * FROM plan_day'),
     plan_items: all('SELECT uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note,actual,counted FROM plan_item'),
     // only daily tasks the student changed: each device builds its own untouched ones
@@ -120,6 +121,8 @@ export function mergeSnapshot(db, s) {
     for (const t of s.tombstones || []) {
       db.prepare('INSERT OR IGNORE INTO sync_tombstone VALUES (?,?,?)').run(t.uid, t.kind, t.deleted_at);
       if (t.kind === 'resource' && db.prepare('DELETE FROM resource WHERE uid=?').run(t.uid).changes) c.updated++;
+      const gone = t.kind === 'attempt' ? db.prepare('SELECT id FROM question_attempt WHERE uid=?').get(t.uid) : t.kind === 'exam' ? db.prepare('SELECT id FROM exam WHERE uid=?').get(t.uid) : null;
+      if (gone) { (t.kind === 'exam' ? deleteExam : deleteAttempt)(db, gone.id); c.updated++; }
       dead.add(t.uid);
     }
     // profile: newest wins, but an unset field never erases a set one
@@ -168,9 +171,20 @@ export function mergeSnapshot(db, s) {
     }
     const aid = uid => db.prepare('SELECT id FROM question_attempt WHERE uid=?').get(uid)?.id;
     for (const a of s.attempts || []) {
-      if (aid(a.uid) || !qid.has(a.question_uid)) continue;
-      db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,blind_review_answer,blind_review_correct,reasoning,uid,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at);
+      if (dead.has(a.uid)) continue;
+      const have = db.prepare('SELECT id, edited_at FROM question_attempt WHERE uid=?').get(a.uid);
+      if (have) {
+        // attempts only change when the student edits one: the newest edit wins
+        if (a.edited_at && newer(a.edited_at, have.edited_at)) {
+          db.prepare('UPDATE question_attempt SET correct=?, confidence=?, seconds=?, my_answer=?, correct_answer=?, reasoning=?, updated_at=?, edited_at=?, idem_key=NULL WHERE id=?')
+            .run(a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.reasoning, a.updated_at, a.edited_at, have.id);
+          c.updated++;
+        }
+        continue;
+      }
+      if (!qid.has(a.question_uid)) continue;
+      db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,blind_review_answer,blind_review_correct,reasoning,uid,updated_at,edited_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at, a.edited_at ?? null);
       c.added++;
     }
     for (const r of s.question_reviews || []) {
@@ -192,9 +206,15 @@ export function mergeSnapshot(db, s) {
     }
     const EX = ['taken_on', 'provider', 'name', 'total', 'cp', 'cars', 'bb', 'ps', 'minutes', 'confidence', 'notes'];
     for (const e of s.exams || []) {
+      if (dead.has(e.uid)) continue;
       const l = db.prepare('SELECT updated_at FROM exam WHERE uid=?').get(e.uid);
       if (!l) { db.prepare(`INSERT INTO exam(${EX.join(',')},uid,updated_at) VALUES (${EX.map(() => '?').join(',')},?,?)`).run(...EX.map(k => e[k] ?? null), e.uid, e.updated_at); c.added++; }
       else if (newer(e.updated_at, l.updated_at)) { db.prepare(`UPDATE exam SET ${EX.map(k => k + '=?').join(',')},updated_at=? WHERE uid=?`).run(...EX.map(k => e[k] ?? null), e.updated_at, e.uid); c.updated++; }
+    }
+    for (const x of s.reflections || []) {
+      const l = db.prepare('SELECT updated_at FROM reflection WHERE date=?').get(x.date);
+      if (!l) { db.prepare('INSERT INTO reflection(date,body,updated_at) VALUES (?,?,?)').run(x.date, x.body, x.updated_at); c.added++; }
+      else if (newer(x.updated_at, l.updated_at)) { db.prepare('UPDATE reflection SET body=?, updated_at=? WHERE date=?').run(x.body, x.updated_at, x.date); c.updated++; }
     }
     for (const x of s.sessions || []) if (!db.prepare('SELECT 1 FROM study_session WHERE uid=?').get(x.uid)) {
       db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')

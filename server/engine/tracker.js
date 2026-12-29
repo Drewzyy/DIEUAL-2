@@ -59,7 +59,7 @@ export function trackerReport(db) {
   const lowest_accuracy = list.filter(t => t.seen >= 2).sort((a, b) => a.pct_correct - b.pct_correct || b.seen - a.seen).map((t, i) => ({ rank: i + 1, ...t }));
   const pat = patterns(all), fl = patterns(all.filter(r => isFullLength(r)));
   const { sessions, categories } = pat;
-  const log = all.slice(-200).reverse().map(r => ({ id: r.id, date: r.attempted_at, session: sessionLabel(r.source, r.external_id), section: r.section, topic: r.topic,
+  const log = all.slice(-200).reverse().map(r => ({ id: r.id, reasoning: r.reasoning, date: r.attempted_at, session: sessionLabel(r.source, r.external_id), section: r.section, topic: r.topic,
     result: r.correct ? 'Y' : (r.guessed === 1 || r.confidence === 1) ? 'G' : 'N', seconds: r.seconds, category: r.correct ? null : r.cats.join(', ') || NEEDS_REASON,
     missed_id: r.missed_id,
     confidence: r.confidence, my_answer: r.my_answer, correct_answer: r.correct_answer, summary: r.stem_note, responses: parseReasoning(r.reasoning) }));

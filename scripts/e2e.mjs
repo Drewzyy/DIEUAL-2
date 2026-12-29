@@ -64,6 +64,8 @@ try {
     await page.waitForSelector('[data-testid=session-step]'); // no hash opens Today
     assert.equal(await page.evaluate(() => location.hash), '#session');
     await nav(page, 'Dashboard');
+    await page.waitForSelector('[data-testid=no-plan]:has-text("No plan imported")'); // nothing imported yet: no progress percentage
+    assert.doesNotMatch(await page.locator('main').innerText(), /of plan complete|null tasks/);
     await page.click('[data-testid=start-session]');
     await page.waitForSelector('[data-testid=session-step]');
     const sess = await papi('GET', '/session/today');
@@ -822,6 +824,96 @@ try {
     await page.waitForSelector('.action-card:has-text("Removed 1 plan item and 0 daily tasks.")');
     await page.waitForFunction(() => !document.querySelector('[data-testid=cal-day]').textContent.includes('Delete me from calendar'));
     await page.unroute('**/api/tutor'); await page.unroute('**/api/tutor/action/*/confirm');
+  });
+
+  const until = async (fn, want) => { for (let i = 0; i < 50 && JSON.stringify(await fn()) !== JSON.stringify(want); i++) await page.waitForTimeout(100); assert.deepEqual(await fn(), want); };
+  const todayDate = () => papi('GET', '/session/today').then(s => s.date);
+  const later = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const named = async label => (await papi('GET', '/plan/schedule')).flatMap(d => d.items).filter(i => i.label === label && i.status !== 'dropped');
+
+  await step('Today add item: a double Enter adds one item', async () => {
+    await page.goto(base + '/#session'); await page.reload(); await page.waitForSelector('[data-testid=sess-add]');
+    await page.fill('[data-testid=sess-add]', 'Only once');
+    // both keys land before the first request answers
+    await page.evaluate(() => { const i = document.querySelector('[data-testid=sess-add]'); for (let n = 0; n < 2; n++) i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await page.locator('[data-testid=session-list] .sess-row:has-text("Only once")').first().waitFor();
+    await page.waitForTimeout(500);
+    assert.equal((await named('Only once')).length, 1);
+  });
+
+  await step('Move to day: from Today’s row menu and from the Calendar', async () => {
+    const date = await todayDate(), next = later(date, 1), after = later(date, 2);
+    await page.locator('[data-testid=session-list] .sess-row:has-text("Only once") .handle').click();
+    await page.fill('.row-menu input[type=date]', next); await page.click('.row-menu [data-testid=move-go]');
+    await until(async () => (await named('Only once')).map(i => i.date), [next]);
+    await page.waitForFunction(() => !document.querySelector('[data-testid=session-list]').textContent.includes('Only once'));
+    await page.goto(base + '/#calendar'); await page.keyboard.press('Escape');
+    if (next.slice(0, 7) !== date.slice(0, 7)) await page.click('.cal-nav button:text-is("›")');
+    await page.click(`.cal-cell[data-date="${next}"]`);
+    const row = page.locator('[data-testid=cal-day] .task:has-text("Only once")');
+    await row.locator('input[type=date]').fill(after); await row.locator('[data-testid=move-go]').click();
+    await until(async () => (await named('Only once')).map(i => i.date), [after]);
+    assert.equal((await named('Only once'))[0].done_at, null, 'moving must not tick the item');
+  });
+
+  await step('exams: date defaults to today, a double submit logs once, edit and delete', async () => {
+    const date = await todayDate();
+    const list = async () => (await papi('GET', '/exams')).exams;
+    const before = (await list()).length;
+    await page.goto(base + '/#exams'); await page.waitForSelector('#e-date');
+    assert.equal(await page.inputValue('#e-date'), date);
+    await page.fill('#e-prov', 'Kaplan'); await page.fill('#e-total', '505');
+    await page.evaluate(() => { const f = document.querySelector('#exam-form'); f.requestSubmit(); f.requestSubmit(); });
+    await page.waitForSelector('[data-testid=exam-table] td:has-text("Kaplan")');
+    await page.waitForTimeout(300);
+    assert.equal((await list()).length, before + 1);
+    await page.click(`[aria-label="Edit exam ${date} Kaplan"]`);
+    await page.waitForSelector('#exam-form button:text-is("Save changes")');
+    await page.fill('#e-name', 'Kaplan FL 2'); await page.fill('#e-total', '507');
+    await page.click('#exam-form button:text-is("Save changes")');
+    await page.waitForSelector('[data-testid=exam-table] td:text-is("Kaplan FL 2")');
+    assert.equal((await list()).find(e => e.provider === 'Kaplan').total, 507);
+    page.once('dialog', d => d.accept());
+    await page.click(`[aria-label="Delete exam ${date} Kaplan"]`);
+    await page.waitForFunction(() => !document.querySelector('[data-testid=exam-table]')?.textContent.includes('Kaplan'));
+    assert.equal((await list()).length, before);
+  });
+
+  await step('past problems: edit and delete a logged attempt', async () => {
+    const r = await papi('POST', '/attempts', { source: 'other', external_id: 'e2e-delete-me', correct: false, confidence: 2, reasoning: 'remove this one' });
+    const stored = () => app.db.prepare('SELECT correct FROM question_attempt WHERE id=?').get(r.attempt_id);
+    await page.goto(base + '/#missed'); await page.reload(); await page.waitForSelector('main h1');
+    const card = () => page.locator('details.card:has-text("remove this one")').first();
+    await card().locator('summary').click();
+    await card().locator('[data-testid=attempt-edit]').click();
+    await card().locator('select[aria-label=Result]').selectOption('1');
+    await card().locator('button:text-is("Save attempt")').click();
+    await until(async () => stored().correct, 1);
+    await page.waitForSelector('#toast.show:has-text("Attempt updated")');
+    await card().locator('summary').click();
+    page.once('dialog', d => d.accept());
+    await card().locator('[data-testid=attempt-delete]').click();
+    await until(async () => stored() ?? null, null);
+    await page.waitForFunction(() => !document.querySelector('main').textContent.includes('remove this one'));
+    assert.equal(app.db.prepare('SELECT count(*) n FROM missed_review WHERE attempt_id=?').get(r.attempt_id).n, 0);
+  });
+
+  await step('reflection autosaves, survives a reload and lists past days', async () => {
+    const date = await todayDate();
+    await papi('PUT', '/reflection', { date: later(date, -1), body: 'Yesterday I rushed CARS' });
+    const open = async () => {
+      await page.goto(base + '/#session'); await page.reload(); await page.waitForSelector('[data-testid=session-list]');
+      await page.locator('[data-testid=session-list] .sess-row .linkish:text-is("Reflection")').click();
+      await page.waitForSelector('[data-testid=reflect-text]');
+    };
+    await open();
+    await page.fill('[data-testid=reflect-text]', 'Slow down on the first passage');
+    await page.waitForSelector('[data-testid=reflect-status]:text-is("Saved")');
+    await open();
+    assert.equal(await page.inputValue('[data-testid=reflect-text]'), 'Slow down on the first passage');
+    await page.click('[data-testid=reflect-history] summary');
+    assert.match(await page.locator('[data-testid=reflect-history]').innerText(), /Yesterday I rushed CARS/);
+    await page.screenshot({ path: `${shots}/01i-reflection.png`, fullPage: true });
   });
 
   await step('mobile layout has no horizontal scroll', async () => {

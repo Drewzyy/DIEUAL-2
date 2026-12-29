@@ -1,6 +1,7 @@
 // HTTP layer for the local intelligence engine. Binds to loopback only; every /api call needs the install token.
 import { suggestTags, tagMiss } from './engine/missTags.js';
 import { motivation } from './engine/motivation.js';
+import { getReflection, saveReflection } from './engine/reflections.js';
 import http from 'node:http';
 import { trackerReport } from './engine/tracker.js';
 import { installFetchFallback } from './engine/httpFetch.js';
@@ -31,7 +32,7 @@ import { getMeta, setMeta } from './db.js';
 import { seedVault, guessConcepts } from './engine/vault.js';
 import { reoptimizePlan, getPlanSettings, setPlanSettings } from './engine/planReopt.js';
 import { buildSession } from './engine/session.js';
-import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems, COACH_DIR, setPlanActual } from './engine/plan.js';
+import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, movePlanItemToDay, removePlanItem, reorderPlanItems, COACH_DIR, setPlanActual } from './engine/plan.js';
 import { proposePlanChanges, applyPlanChanges } from './engine/planPrompt.js';
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
@@ -93,6 +94,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     componentUpdate.updated_to = VERSION;
   }
   seedCurriculum(db);
+  if (getMeta(db, 'rebuild_concepts') === '1') { S.rebuildConceptStates(db); setMeta(db, 'rebuild_concepts', '0'); } // a migration removed repeated attempts
   reclassifyMisses(db); // misses logged before types were read from the student's note
   M.seedMedia(db);
   const token = ensureToken(db);
@@ -136,6 +138,10 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('GET', '/api/meta', () => ({ error_categories: S.ERROR_CATEGORIES, error_labels: ERROR_LABELS, sources: S.SOURCES }));
   on('POST', '/api/attempts', ({ body }) => S.recordAttempt(db, body));
   on('POST', '/api/attempts/bulk', ({ body }) => bulkAttempts(db, body));
+  on('PUT', '/api/attempts/:id', ({ params, body }) => S.updateAttempt(db, +params.id, body) || err(404, 'attempt not found'));
+  on('DELETE', '/api/attempts/:id', ({ params }) => S.deleteAttempt(db, +params.id) || err(404, 'attempt not found'));
+  on('GET', '/api/reflection', ({ query }) => getReflection(db, query.get('date') || undefined));
+  on('PUT', '/api/reflection', ({ body }) => saveReflection(db, body));
   on('GET', '/api/media', ({ query }) => ({ items: M.listMedia(db, { kind: query.get('kind') || undefined, concept_id: query.get('concept') || undefined }), recommended: M.recommendMedia(db),
     note: 'Curated rows were fetched and confirmed on the date shown. Rows you add are marked as yours and are only called reachable after you press Check link and the fetch succeeds.' }));
   on('POST', '/api/media', ({ body }) => M.addMedia(db, body));
@@ -189,6 +195,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('DELETE', '/api/mission/task/:id', ({ params }) => removeTask(db, +params.id) || err(404, 'task not found'));
   on('GET', '/api/exams', () => S.examTrajectory(db));
   on('POST', '/api/exams', ({ body }) => ({ id: S.saveExam(db, body) }));
+  on('PUT', '/api/exams/:id', ({ params, body }) => S.updateExam(db, +params.id, body) || err(404, 'exam not found'));
+  on('DELETE', '/api/exams/:id', ({ params }) => S.deleteExam(db, +params.id) || err(404, 'exam not found'));
   on('POST', '/api/sessions', ({ body }) => ({ id: S.saveSession(db, body) }));
   on('GET', '/api/streak', () => S.streakInfo(db));
   on('GET', '/api/motivation', () => motivation(db));
@@ -277,6 +285,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/plan/reoptimize', ({ body }) => reoptimizePlan(db, { dryRun: !!body.dry_run, includeDropped: !!body.include_dropped, hours: body.hours, phases: body.phases }));
   on('PUT', '/api/plan/item/:id', ({ params, body }) => {
     if ('label' in body || 'cat' in body) { if (!editPlanItem(db, +params.id, body)) return err(404, 'item not found'); }
+    if ('date' in body && !movePlanItemToDay(db, +params.id, body.date)) return err(404, 'item not found');
     if ('actual' in body) return setPlanActual(db, +params.id, body.actual) || err(404, 'item not found');
     if ('done' in body) return setItemDone(db, +params.id, !!body.done) || err(404, 'item not found');
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(+params.id) || err(404, 'item not found');
@@ -312,7 +321,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const key = revealKey(db, +params.id); if (!key) err(404, 'not found');
     const g = db.prepare('SELECT concept_id FROM generated_question WHERE id=?').get(+params.id);
     const correct = body.choice === key.answer;
-    const rec = S.recordAttempt(db, { source: 'generated', external_id: String(params.id), concept_id: g.concept_id, correct, confidence: body.confidence, seconds: body.seconds, my_answer: body.choice, correct_answer: key.answer });
+    const rec = S.recordAttempt(db, { source: 'generated', external_id: String(params.id), concept_id: g.concept_id, correct, confidence: body.confidence, seconds: body.seconds > 0 && body.seconds <= 3600 ? body.seconds : undefined, my_answer: body.choice, correct_answer: key.answer });
     return { correct, ...key, distractor_notes: JSON.parse(key.distractor_notes || '{}'), ...rec };
   });
   // Practice exam sets (verified generated questions only). The key stays server-side until a set is finished.

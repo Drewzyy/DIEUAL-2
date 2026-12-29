@@ -517,6 +517,40 @@ export const MIGRATIONS = [
   `
   ALTER TABLE missed_review ADD COLUMN category_source TEXT;
   `,
+  // 22: daily reflections (one per local date, synced newest-wins).
+  `
+  CREATE TABLE reflection (date TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at TEXT NOT NULL);
+  `,
+  // 23: attempts can be edited and deleted, exams deleted. Deletes leave tombstones so sync cannot bring the row back.
+  // idem_key + the unique index stop the same attempt being posted twice. Exact repeats already stored (same question, day, result,
+  // answer, confidence and reasoning, with nothing written on the later copy) are removed, keeping the earliest.
+  `
+  ALTER TABLE question_attempt ADD COLUMN idem_key TEXT;
+  ALTER TABLE question_attempt ADD COLUMN edited_at TEXT;
+  CREATE TRIGGER trg_exam_tomb AFTER DELETE ON exam WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstone VALUES (OLD.uid, 'exam', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+  END;
+  CREATE TRIGGER trg_attempt_tomb AFTER DELETE ON question_attempt WHEN OLD.uid IS NOT NULL BEGIN
+    INSERT OR REPLACE INTO sync_tombstone VALUES (OLD.uid, 'attempt', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+  END;
+  CREATE TEMP TABLE dup_attempt AS SELECT a.id FROM question_attempt a JOIN question_record q ON q.id = a.question_id
+    WHERE q.external_id IS NOT NULL AND a.blind_review_answer IS NULL
+      AND EXISTS (SELECT 1 FROM question_attempt k WHERE k.question_id = a.question_id AND k.id < a.id AND k.correct = a.correct
+        AND coalesce(k.my_answer,'') = coalesce(a.my_answer,'') AND coalesce(k.confidence,0) = coalesce(a.confidence,0)
+        AND coalesce(k.reasoning,'') = coalesce(a.reasoning,'') AND substr(k.attempted_at,1,10) = substr(a.attempted_at,1,10))
+      AND NOT EXISTS (SELECT 1 FROM question_review r WHERE r.attempt_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM missed_review m WHERE m.resolved_by_attempt = a.id)
+      AND NOT EXISTS (SELECT 1 FROM missed_review m WHERE m.attempt_id = a.id AND (m.status != 'open' OR m.category_source = 'user'
+        OR coalesce(m.testing_what, m.asking_what, m.why_wrong, m.path_to_correct, m.corrected_understanding, m.takeaway, m.mindset, m.strategy_note, m.time_note) IS NOT NULL));
+  INSERT INTO app_meta(key, value) SELECT 'rebuild_concepts', '1' FROM dup_attempt LIMIT 1 ON CONFLICT(key) DO UPDATE SET value='1';
+  DELETE FROM xp_event WHERE ref IN (SELECT 'attempt:' || id FROM dup_attempt)
+    OR ref IN (SELECT 'review:' || m.id FROM missed_review m JOIN dup_attempt d ON d.id = m.attempt_id);
+  DELETE FROM missed_review WHERE attempt_id IN (SELECT id FROM dup_attempt);
+  UPDATE exam_set_item SET attempt_id = NULL, missed_id = NULL WHERE attempt_id IN (SELECT id FROM dup_attempt);
+  DELETE FROM question_attempt WHERE id IN (SELECT id FROM dup_attempt);
+  DROP TABLE dup_attempt;
+  CREATE UNIQUE INDEX idx_attempt_idem ON question_attempt(question_id, idem_key) WHERE idem_key IS NOT NULL;
+  `,
 ];
 
 export function openDb(file) {

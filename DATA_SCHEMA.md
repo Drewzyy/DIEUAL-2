@@ -14,6 +14,8 @@ Authoritative definition: `MIGRATIONS` in server/db.js. Summary:
 | exam | full-lengths, sections 118–132 must sum to total |
 | study_session | focus timer sessions |
 | daily_mission, mission_task | generated plan with reasons |
+| reflection | one end-of-day note per local date, autosaved and synced |
+| sync_tombstone | deleted resources, attempts and exams, so sync and re-imports do not restore them |
 | generated_question / generated_answer_key | key stored separately from student-facing item |
 | tutor_message | conversation log with model, tokens, first-token latency |
 | vault_note, vault_fts | vault index |

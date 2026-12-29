@@ -16,8 +16,9 @@ import { AAMC_QBANK_RE } from './qbankNames.js';
 
 const bad = m => Object.assign(new Error(m), { status: 400 });
 const str = (v, name, max = 4000) => { if (typeof v !== 'string' || !v.trim()) throw bad(`${name} required`); return v.slice(0, max); };
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const date = (v, name) => { if (typeof v !== 'string' || !DATE_RE.test(v) || isNaN(Date.parse(v + 'T00:00:00Z'))) throw bad(`${name} must be YYYY-MM-DD`); return v; };
+const date = (v, name) => { if (!S.isDate(v)) throw bad(`${name} must be YYYY-MM-DD (a real calendar date)`); return v; };
+/** Nothing is scheduled past the exam. */
+const onSchedule = (db, d) => { if (!S.isDate(d)) throw bad(`${d} is not a real calendar date`); const exam = db && S.examBefore(db, d); if (exam) throw bad(`${d} is after your exam date (${exam})`); return d; };
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const NOW = () => "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -42,6 +43,7 @@ export function inferCat(label, cat) {
   return 'other';
 }
 export function setSchedule(db, { start, end, tasks, weekdays, replace }) {
+  onSchedule(db, end);
   return tx(db, () => {
     let dropped = 0, added = 0, days = 0;
     for (let d = start; d <= end; d = addDays(d, 1)) {
@@ -62,6 +64,7 @@ function moveItem(db, id, to) {
   const it = db.prepare('SELECT id,date FROM plan_item WHERE id=?').get(id);
   if (!it) throw bad(`no plan item ${id}`);
   if (it.date === to) return false;
+  onSchedule(db, to);
   ensureDay(db, to);
   db.prepare(`UPDATE plan_item SET date=?, idx=?, status=CASE WHEN status='dropped' THEN status ELSE 'rescheduled' END, orig_date=coalesce(orig_date, date), status_note=?, updated_at=${NOW()} WHERE id=?`)
     .run(to, nextIdx(db, to), `moved by tutor from ${it.date}`, id);
@@ -279,7 +282,7 @@ export const TOOLS = {
       if (!o.from && !o.to && a.all !== true) throw bad('give from and/or to, or all:true'); if (o.from && o.to && o.to < o.from) throw bad('to is before from'); return o; },
     preview: previewOf(clearSchedule), run: applied(clearSchedule) },
   redo_schedule: { kind: 'write', title: 'Replace your schedule', desc: "Redo/replace the schedule in ONE proposal: removes the unfinished items in the covered dates (and older unfinished ones), then adds the new daily checklist. One phase per block of different tasks. Items after the last phase are kept unless clear_later. args: {phases:[{start, end (YYYY-MM-DD), tasks:[{label, count?, unit?, cat?}], weekdays?:[0-6, 0=Sun]}], clear_later?}",
-    check: a => ({ phases: checkPhases(a.phases), clear_later: a.clear_later === true }),
+    check: (a, db) => { const phases = checkPhases(a.phases); phases.forEach(p => onSchedule(db, p.end)); return { phases, clear_later: a.clear_later === true }; },
     preview: previewOf(redoSchedule), run: applied(redoSchedule) },
   optimize_schedule: { kind: 'write', title: 'Optimize your schedule', desc: 'Re-pack unfinished and overdue items by priority within daily study hours; what cannot fit is removed. args: {hours?:[7 numbers Sun..Sat] for this run}',
     check: a => a.hours != null ? { hours: normalizeHours(a.hours) } : {},
@@ -293,18 +296,18 @@ export const TOOLS = {
       return o; },
     preview: previewOf(logWork), run: applied(logWork) },
   move_plan_items: { kind: 'write', desc: 'Move plan items to other dates (keeps done state, remembers original date). args: {moves:[{id, date}]}',
-    check: a => { if (!Array.isArray(a.moves) || !a.moves.length) throw bad('moves required'); return { moves: a.moves.slice(0, 300).map(m => ({ id: int(m.id, 'id'), date: date(m.date, 'date') })) }; },
+    check: (a, db) => { if (!Array.isArray(a.moves) || !a.moves.length) throw bad('moves required'); return { moves: a.moves.slice(0, 300).map(m => ({ id: int(m.id, 'id'), date: onSchedule(db, date(m.date, 'date')) })) }; },
     run: (e, a) => tx(e.db, () => ({ moved: a.moves.filter(m => moveItem(e.db, m.id, m.date)).length })) },
   reorder_anki_chapters: { kind: 'write', desc: "Redistribute unfinished Anki chapter items: order 'chapter' = all Ch1s, then Ch2s...; 'subject' = one subject at a time. Done chapters stay put. args: {order?, start_date?, per_day?}",
     check: a => ({ order: a.order === 'subject' ? 'subject' : 'chapter', ...(a.start_date ? { start_date: date(a.start_date, 'start_date') } : {}), ...(a.per_day ? { per_day: Math.min(20, int(a.per_day, 'per_day')) } : {}) }),
     run: (e, a) => reorderAnki(e.db, a) },
   add_plan_item: { kind: 'write', desc: 'Add a plan item on a date. args: {date, label, cat?}',
-    check: a => ({ date: date(a.date, 'date'), label: str(a.label, 'label', 300), cat: inferCat(a.label, a.cat) }),
-    run: (e, a) => tx(e.db, () => { ensureDay(e.db, a.date); const idx = nextIdx(e.db, a.date);
+    check: (a, db) => ({ date: onSchedule(db, date(a.date, 'date')), label: str(a.label, 'label', 300), cat: inferCat(a.label, a.cat) }),
+    run: (e, a) => tx(e.db, () => { onSchedule(e.db, a.date); ensureDay(e.db, a.date); const idx = nextIdx(e.db, a.date);
       const r = e.db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW()})`).run(itemUid(a.date, idx, a.label + '|' + crypto.randomBytes(4).toString('hex')), a.date, idx, a.label, a.cat);
       return { id: Number(r.lastInsertRowid) }; }) },
   set_schedule: { kind: 'write', desc: "Make a repeating daily schedule the student ticks off each day. Each task becomes a checklist item on every day in the range; replace:true also removes unfinished items on those days. Use redo_schedule to redo the whole schedule. args: {start, end (YYYY-MM-DD, max 120 days), tasks:[{label, count?, unit?, cat?}], weekdays?:[0-6, 0=Sun], replace?}",
-    check: a => { const start = date(a.start, 'start'), end = date(a.end, 'end');
+    check: (a, db) => { const start = date(a.start, 'start'), end = onSchedule(db, date(a.end, 'end'));
       if (end < start) throw bad('end before start'); if ((Date.parse(end) - Date.parse(start)) / 864e5 > 120) throw bad('range over 120 days');
       if (!Array.isArray(a.tasks) || !a.tasks.length) throw bad('tasks required');
       const o = { start, end, tasks: checkTasks(a.tasks), replace: !!a.replace }, wd = checkWeekdays(a.weekdays);
@@ -387,12 +390,12 @@ export function propose(tool, args) {
 export function pendingProposal(id) { return proposals.get(id) || null; }
 
 /** Check a call. Returns {tool, kind, args} or throws. */
-export function vet(call, { teaching = false } = {}) {
+export function vet(call, { teaching = false, db } = {}) {
   const t = TOOLS[call.tool];
   if (!t) throw bad(call.tool === 'delete' ? 'delete is not allowed as a tool name; to delete schedule items use delete_items or clear_schedule'
     : EXCLUDED.includes(call.tool) ? `${call.tool} is not allowed` : `unknown tool ${call.tool}`);
   if (teaching && t.kind !== 'read') throw bad('no changes during a teaching turn');
-  return { tool: call.tool, kind: t.kind, args: t.check ? t.check(call.args || {}) : call.args || {} };
+  return { tool: call.tool, kind: t.kind, args: t.check ? t.check(call.args || {}, db) : call.args || {} };
 }
 
 export async function runRead(env, tool, args) { return TOOLS[tool].run(env, args); }

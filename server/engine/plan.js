@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tx } from '../db.js';
 import { parseCommandCenter } from './planImport.js';
-import { getProfile, updateProfile, today as isoToday, awardXp, amount, countTowardQbank } from './services.js';
+import { getProfile, updateProfile, today as isoToday, awardXp, amount, countTowardQbank, isDate, examBefore } from './services.js';
 import { SYNC_DIR } from './sync.js';
 import { importArsenal, importStratNotes, looksLikeStratNotes } from './arsenal.js';
 
@@ -163,7 +163,9 @@ export function planToday(db, vaultDir, now = new Date()) {
   const cats = {};
   for (const i of items) { const c = cats[i.cat] ||= { cat: i.cat, total: 0, done: 0 }; c.total++; if (i.done_at) c.done++; }
   const remaining = items.filter(i => !i.done_at && i.cat !== 'life').length;
-  return { day, today: todays, rollovers, done, total, frac, mood: { ...mood, image: mood.image ? `/api/coach/${encodeURIComponent(mood.image)}` : null },
+  // a plan exists when there are dated plan days, not only items typed by hand on today
+  const imported = days.some(d => d.type) && items.some(i => i.cat !== 'life');
+  return { imported, day, today: todays, rollovers, done, total, frac, mood: { ...mood, image: mood.image ? `/api/coach/${encodeURIComponent(mood.image)}` : null },
     phases: Object.values(phases).filter(p => p.total), categories: Object.values(cats), remaining, all_total: items.filter(i => i.cat !== 'life').length,
     is_real_today: day.date === isoToday(now), dropped_count: db.prepare("SELECT count(*) n FROM plan_item WHERE status='dropped'").get().n,
     plan_notes: (() => { try { return JSON.parse(db.prepare("SELECT value FROM plan_setting WHERE key='last_reoptimize'").get()?.value || 'null')?.notes || []; } catch { return []; } })() };
@@ -186,6 +188,7 @@ export function importScores(db, scores) {
     const total = secs.every(x => x != null) ? secs.reduce((a, b) => a + b, 0) : null;
     const provider = /blueprint/i.test(day.type) ? 'Blueprint' : /aamc/i.test(day.type) ? 'AAMC' : 'Other';
     const uid = crypto.createHash('sha1').update('cc-score|' + key).digest('hex').slice(0, 32);
+    if (db.prepare('SELECT 1 FROM sync_tombstone WHERE uid=?').get(uid)) { skipped.push(`${key}: you deleted this exam`); continue; }
     const existing = db.prepare('SELECT id FROM exam WHERE uid=?').get(uid);
     if (existing) db.prepare('UPDATE exam SET total=?, cp=?, cars=?, bb=?, ps=? WHERE id=?').run(total, ...secs, existing.id);
     else db.prepare('INSERT INTO exam(taken_on,provider,name,total,cp,cars,bb,ps,notes,uid) VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -199,7 +202,7 @@ export function importScores(db, scores) {
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const bad = m => Object.assign(new Error(m), { status: 400 });
 export function addPlanItem(db, { date, label = '', cat = null, after = null, from = null }) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw bad('date required');
+  if (!isDate(date)) throw bad('date must be a real date (YYYY-MM-DD)');
   label = String(label).slice(0, 500);
   return tx(db, () => {
     db.prepare('INSERT OR IGNORE INTO plan_day(date) VALUES (?)').run(date);
@@ -222,6 +225,22 @@ export function editPlanItem(db, id, { label, cat }) {
   if (!it) return null;
   db.prepare(`UPDATE plan_item SET label=?, cat=?, updated_at=${NOW_SQL} WHERE id=?`)
     .run(label != null ? String(label).slice(0, 500) : it.label, cat !== undefined ? cat : it.cat, id);
+  return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+}
+export function movePlanItem(db, id, date) {
+  db.prepare('INSERT OR IGNORE INTO plan_day(date) VALUES (?)').run(date);
+  const idx = (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(date)?.m ?? -1) + 1;
+  return db.prepare(`UPDATE plan_item SET date=?, idx=?, orig_date=coalesce(orig_date,date), status_note='moved by you', updated_at=${NOW_SQL} WHERE id=?`).run(date, idx, id).changes;
+}
+/** "Move to day": a real date, not past the exam. Returns the item, or null when there is no such item. */
+export function movePlanItemToDay(db, id, date) {
+  if (!isDate(date)) throw bad('date must be a real date (YYYY-MM-DD)');
+  const it = db.prepare("SELECT * FROM plan_item WHERE id=? AND status!='dropped'").get(id);
+  if (!it) return null;
+  if (it.date === date) return it;
+  const exam = examBefore(db, date);
+  if (exam) throw bad(`${date} is after your exam date (${exam})`);
+  tx(db, () => movePlanItem(db, id, date));
   return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
 }
 export function removePlanItem(db, id) {

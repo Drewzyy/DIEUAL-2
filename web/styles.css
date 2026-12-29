@@ -308,3 +308,9 @@ main > div > .card, main > div > .grid, main > div > .tab-tasks { margin-bottom:
 .nchk:hover .nchk-del, .nchk-del:focus { opacity: 1; }
 .nchk-add { color: var(--muted, #888); cursor: pointer; padding: 6px 4px; }
 .nchk-add:hover { background: rgba(127,127,127,.08); border-radius: 4px; }
+
+.move-day { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.move-day input.move-date { width: auto; font-size: 12px; padding: 2px 4px; }
+.move-day button { font-size: 12px; padding: 2px 8px; }
+.row-menu .move-day { flex-direction: column; align-items: stretch; margin: 4px 0 0; padding: 6px 4px 2px; border-top: 1px solid var(--line); }
+.row-menu .move-day button { text-align: center; border: 1px solid var(--line); }

@@ -210,6 +210,12 @@ export function generateMission(db, now = new Date(), { force = false } = {}) {
     let budget = daily - kept.reduce((a, k) => a + (k.minutes || 0), 0);
     candidates.sort((a, b) => a.priority - b.priority);
     const uids = taskUids(date, candidates), chosen = [];
+    // Kept tasks keep every choice the student made; only the "why" is re-read from today's records (it is never typed by hand).
+    const why = db.prepare('UPDATE mission_task SET reason=? WHERE uid=? AND mission_date=?');
+    candidates.forEach((c, i) => { if (have.has(uids[i])) why.run(c.reason, uids[i], date); });
+    const logged = db.prepare('SELECT count(*) n FROM question_attempt').get().n;
+    if (!candidates.some(c => c.kind === 'diagnostic')) db.prepare("UPDATE mission_task SET reason=? WHERE mission_date=? AND kind='diagnostic' AND updated_at>?")
+      .run(`${logged} attempts logged so far.`, date, UNTOUCHED);
     for (const [i, c] of candidates.entries()) {
       if (rest) break;
       if (have.has(uids[i])) continue;

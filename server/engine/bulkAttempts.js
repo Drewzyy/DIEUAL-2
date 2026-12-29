@@ -57,6 +57,7 @@ export function bulkAttempts(db, body) {
       const at = takenOn || new Date().toISOString(), day = dayOf(at), ext = `${testKey}/${qid}`;
       const auid = sha(`bulk-a|${body.source}|${testKey}|${qid}|${correct}|${day}`), quid = sha(`bulk-q|${body.source}|${testKey}|${qid}`);
       let q = db.prepare('SELECT id FROM question_record WHERE uid=? OR (source=? AND external_id=?)').get(quid, body.source, ext)?.id;
+      if (db.prepare('SELECT 1 FROM sync_tombstone WHERE uid=?').get(auid)) { out.skipped.push(`${where} (${qid}): you deleted this attempt`); continue; }
       // matched on the stored rows, not only the uid, so attempts saved by earlier versions (other uid scheme) count too
       if (db.prepare('SELECT 1 FROM question_attempt WHERE uid=?').get(auid)
         || (q && db.prepare('SELECT attempted_at FROM question_attempt WHERE question_id=? AND correct=?').all(q, correct).some(a => dayOf(a.attempted_at) === day))) { out.duplicates++; continue; }

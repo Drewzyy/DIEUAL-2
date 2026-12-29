@@ -121,7 +121,7 @@ export function finishSet(db, setId, { elapsed_sec } = {}) {
       const ok = r.choice != null && r.choice === r.answer; if (ok) correct++;
       if (r.choice == null) continue; // unanswered questions count as wrong in the score but are not logged as attempts
       const rec = recordAttempt(db, { source: 'generated', external_id: String(r.generated_id), concept_id: r.concept_id, correct: ok, confidence: r.confidence ?? undefined,
-        seconds: r.seconds || undefined, my_answer: r.choice, correct_answer: r.answer, attempted_at: r.answered_at || undefined });
+        seconds: r.seconds > 0 && r.seconds <= 3600 ? r.seconds : undefined, my_answer: r.choice, correct_answer: r.answer, attempted_at: r.answered_at || undefined });
       db.prepare('UPDATE exam_set_item SET attempt_id=?, missed_id=? WHERE id=?').run(rec.attempt_id, rec.missed_id, r.id);
     }
     const spent = rows.reduce((a, r) => a + (r.seconds || 0), 0);

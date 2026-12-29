@@ -9,8 +9,9 @@ import { startReview, finishReview } from '../server/engine/review.js';
 import { retestCandidates, buildCandidates } from '../server/engine/missions.js';
 import { trackerReport } from '../server/engine/tracker.js';
 
+const later = { now: new Date('2027-03-01T00:00:00Z') }; // these records are dated after the real clock
 const fresh = () => { const db = openDb(':memory:'); seedCurriculum(db); return db; };
-const miss = (db, id, at, extra = {}) => S.recordAttempt(db, { source: 'uworld', external_id: id, concept_id: 'enzyme-inhibition', correct: false, confidence: 3, attempted_at: at, ...extra });
+const miss = (db, id, at, extra = {}) => S.recordAttempt(db, { source: 'uworld', external_id: id, concept_id: 'enzyme-inhibition', correct: false, confidence: 3, attempted_at: at, ...extra }, later);
 const diagnose = (db, id) => S.reviewMissed(db, id, { why_wrong: 'mixed up', corrected_understanding: 'fixed', categories: ['content_gap'] });
 const review = (db, attempt, understood) => finishReview(db, startReview(db, attempt).id, { understood });
 const dueIds = db => S.dueMisses(db).items.map(m => m.id);
@@ -40,7 +41,7 @@ const concept = (db, now) => S.conceptMastery(db, now).find(c => c.id === 'enzym
 
 test('concept reviews are capped at the day before the exam, following the current exam date', () => {
   const db = fresh();
-  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: '2027-02-05T12:00:00Z' });
+  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: '2027-02-05T12:00:00Z' }, later);
   const stored = concept(db, new Date('2027-02-06T12:00:00Z'));
   assert.ok(stored.due.slice(0, 10) > '2027-02-12' && !stored.due_capped, 'no exam date: untouched');
   S.updateProfile(db, { exam_date: '2027-02-12' });
@@ -48,7 +49,7 @@ test('concept reviews are capped at the day before the exam, following the curre
   assert.equal(S.today(new Date(c.due)), '2027-02-11'); assert.equal(c.due_now, false);
   assert.equal(concept(db, new Date('2027-02-11T12:00:00')).due_now, true);
   assert.equal(concept(db, new Date('2027-02-12T12:00:00')).due_now, false, 'nothing on exam day');
-  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: new Date('2027-02-11T09:00:00').toISOString() });
+  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: new Date('2027-02-11T09:00:00').toISOString() }, later);
   assert.equal(concept(db, new Date('2027-02-11T18:00:00')).due_now, false, 'done once practiced on the last day');
   // stored due late on the last day itself: still shown that morning, not lost to exam day
   db.prepare("UPDATE concept_state SET due=?, last_review=? WHERE concept_id='enzyme-inhibition'")
@@ -68,7 +69,7 @@ test('a re-test that would fall after the exam moves to the day before; none fro
   assert.deepEqual(at('2027-02-11'), ['enzyme-inhibition']);
   assert.deepEqual(at('2027-02-12'), []);
   assert.deepEqual(at('2027-02-20'), []);
-  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: new Date('2027-02-11T09:00:00').toISOString() });
+  S.recordAttempt(db, { source: 'uworld', concept_id: 'enzyme-inhibition', correct: true, confidence: 4, attempted_at: new Date('2027-02-11T09:00:00').toISOString() }, later);
   assert.deepEqual(at('2027-02-11'), []);
 });
 

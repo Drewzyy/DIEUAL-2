@@ -10,11 +10,19 @@ const api = async (path, opts = {}) => {
   if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { kind: j.kind, hint: j.hint, status: r.status });
   return j;
 };
+// A submit or button that posts must not post again (double click, double Enter) while its first request is still out.
+const oneAtATime = fn => { let busy = false; return async function (e) {
+  if (e?.type === 'submit') e.preventDefault();
+  if (busy) return; busy = true;
+  try { await fn.call(this, e); } finally { busy = false; }
+}; };
+const localToday = () => new Date().toLocaleDateString('en-CA');
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    if (k === 'onsubmit') el.addEventListener('submit', oneAtATime(v));
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
     else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
     else el.setAttribute(k, v === true ? '' : v);
@@ -56,7 +64,7 @@ const INFO = {
   tutor: ['AI tutor', 'Ask anything from any screen (Ctrl+/). For "Teach me" and "Why was I wrong?" it works Socratically: you try first, you get at most two hints, then the answer, the reason and one retrieval question (say "just tell me" to skip ahead). The tutor searches your vault, sees your weak concepts and error patterns, and knows which screen you are on. Simple questions go to a fast model; passage, calculation and multi-step questions escalate. Runs through Claude Code signed in with your Claude account (Settings → AI); no API key.'],
   obsidian: ['Obsidian vault', 'Markdown notes are the source of truth. Ascend keeps a local search index and re-indexes only changed files. It never overwrites an existing note.'],
   pomodoro: ['Focus timer', 'Completed focus blocks of 20+ minutes count toward your streak and study time. Interruptions are tracked so you can see focus quality.'],
-  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings generated questions, your plan and the changes you make to daily tasks merge; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki).'],
+  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings, generated questions, reflections, your plan and the changes you make to daily tasks merge; edits and deletes of attempts and exams carry over; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki).'],
   videos: ['Video Library', 'Videos, audio and reading you trust, tied to concepts. Curated rows were fetched and confirmed on the date shown (the current set is Wikipedia articles; no Khan Academy or YouTube page could be confirmed from the build environment). Rows you add are labelled "added by you" and are only called reachable after you press Check link and the fetch succeeds. Start times are whatever you type. Suggestions on the dashboard come from your weakest concepts and say why. An audio entry can get one retrieval question from the tutor, written from the concept, not from the audio.'],
   labs: ['Interactive labs', 'Three simplified teaching models that run entirely in this window: amino acid charge vs pH, Michaelis-Menten with inhibitors, and a DC circuit. They are for building intuition and checking your own calculations, not for exam-exact numbers (real pKa values shift with context, and real enzymes and circuits have more going on). Nothing you do here is stored.'],
   notifications: ['Notifications', 'The app can remind you about the morning mission, a study block, an evening check-in, Anki reviews that are due and resources about to expire. Everything is computed from your records; a reminder with nothing to say is not sent. Each reminder can go to this computer, to Discord (see the Discord card), or both. Quiet hours, a daily limit, snooze and pause are yours to set. If a reminder is ignored three days in a row it moves 30 minutes later, never past your latest time. Times are your computer\'s local time.'],
@@ -216,7 +224,9 @@ VIEWS.dashboard = async () => {
       h('div', { class: 'muted' }, `Last review: ${openTopic.understood === 'no' ? 'No' : 'Partly'} · ${fmtDate(openTopic.reviewed_at)}`),
       nextTopic ? h('p', { style: { margin: '8px 0 0' } }, h('a', { href: '#topic/' + nextTopic.topic_id, title: nextTopic.name }, 'Next topic →')) : null) : null,
     mot ? motivationCard(mot) : null,
-    plan ? h('div', { class: 'grid', style: { marginBottom: '16px' } },
+    !plan?.imported ? h('div', { class: 'card', style: { marginBottom: '16px' }, 'data-testid': 'no-plan' }, h('h2', {}, 'No plan imported'),
+      h('p', { class: 'muted' }, 'Plan progress appears once a study plan is imported.'), h('a', { href: '#settings' }, 'Go to Settings')) : null,
+    plan?.imported ? h('div', { class: 'grid', style: { marginBottom: '16px' } },
       h('div', { class: 'card', style: { gridColumn: 'span 9' } },
         h('div', { class: 'row', style: { gap: '28px', alignItems: 'flex-start' } },
           h('div', {}, h('div', { class: 'stat' }, plan.remaining), h('div', { class: 'muted' }, 'plan tasks remaining')),
@@ -226,14 +236,14 @@ VIEWS.dashboard = async () => {
             h('a', { href: '#missions' }, 'Open checklist'))),
         h('h3', {}, 'Phase progress'),
         h('div', { class: 'phases' }, plan.phases.filter(p => p.phase !== 'exam').map(p => h('div', { class: 'phase-pill' + (plan.day.date >= p.start && plan.day.date <= p.end && p.phase !== 'fl' ? ' current' : '') },
-          h('b', {}, p.phase === 'fl' ? 'Full-lengths' : p.phase === 'taper' ? 'Taper' : p.label), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${fmtDate(p.start)} – ${fmtDate(p.end)} · ${p.done}/${p.total}`),
+          h('b', {}, p.phase === 'fl' ? 'Full-lengths' : p.phase === 'taper' ? 'Taper' : p.label || 'Other'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${fmtDate(p.start)} – ${fmtDate(p.end)} · ${p.done}/${p.total}`),
           h('div', { class: 'bar', style: { marginTop: '6px' } }, h('i', { style: { width: pct(p.done / p.total) } }))))),
         h('h3', {}, 'Resource progress'),
         h('div', { class: 'phases' }, plan.categories.filter(c => !['life', 'fl'].includes(c.cat)).map(c => h('div', { class: 'phase-pill' },
-          h('div', { class: 'stat', style: { fontSize: '22px' } }, `${c.done}/${c.total}`), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${CAT_LABEL[c.cat] || c.cat} tasks`),
+          h('div', { class: 'stat', style: { fontSize: '22px' } }, `${c.done}/${c.total}`), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${CAT_LABEL[c.cat] || c.cat || 'Other'} tasks`),
           h('div', { class: 'bar', style: { marginTop: '6px' } }, h('i', { style: { width: pct(c.done / c.total) } })))))),
       h('div', { style: { gridColumn: 'span 3' } }, coachCard(plan))) : null,
-    h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'coach' }, plan ? null : coach,
+    h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'coach' }, plan?.imported ? null : coach,
       h('div', { class: 'grow' }, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${PROFILE.coach_name || 'Coach'} · highest-value next step`),
         h('div', { style: { fontSize: '16px', fontWeight: 600 } }, nextTask ? nextTask.title : dash.mission?.tasks.length ? 'All tasks done today. Log what you did and rest.' : 'Set your exam date and daily hours in Settings, then log some practice.'),
         nextTask ? h('div', { class: 'why' }, nextTask.reason) : null),
@@ -349,11 +359,21 @@ function coachCard(plan, compact) {
     h('div', { class: 'coach-text' }, plan ? `${m.text} (${plan.done}/${plan.total} today)` : 'Import your plan in Settings to give me something to track.'),
     plan ? h('div', { class: 'bar', style: { marginTop: '8px' } }, h('i', { style: { width: pct(plan.frac) } })) : null);
 }
+/** "Move to day": pick a date, then press Move (a date field fires change while the year is still being typed). */
+function movePicker(it, after) {
+  const exam = PROFILE.exam_date && PROFILE.exam_date >= localToday() ? PROFILE.exam_date : null;
+  const date = h('input', { type: 'date', value: it.date, max: exam, class: 'move-date', 'aria-label': `Move ${it.label} to day` });
+  return h('span', { class: 'move-day' }, h('span', { class: 'muted small' }, 'Move to day'), date,
+    h('button', { type: 'button', class: 'ghost', 'data-testid': 'move-go', onclick: oneAtATime(async () => {
+      if (!date.value || date.value === it.date) return toast('Pick a different day');
+      try { await api(`/plan/item/${it.id}`, { method: 'PUT', body: { date: date.value } }); toast(`Moved to ${fmtDate(date.value)}`); after?.(); await go(current); } catch (er) { fail(er); }
+    }) }, 'Move'));
+}
 function planItemRow(it, from) {
   return h('label', { class: 'task' + (it.done_at ? ' done' : ''), style: { cursor: 'pointer' } },
     h('input', { type: 'checkbox', checked: !!it.done_at, onchange: async e => { try { await api(`/plan/item/${it.id}`, { method: 'PUT', body: { done: e.target.checked } }); go(current); } catch (er) { fail(er); } } }),
-    h('div', {}, h('div', { class: 'ttl' }, it.label), from ? h('div', { class: 'why' }, `rolled over from ${fmtDate(from)}`) : null),
-    h('span', { class: 'tag cat-' + it.cat }, CAT_LABEL[it.cat] || it.cat));
+    h('div', {}, h('div', { class: 'ttl' }, it.label), from ? h('div', { class: 'why' }, `rolled over from ${fmtDate(from)}`) : null, movePicker(it)),
+    it.cat ? h('span', { class: 'tag cat-' + it.cat }, CAT_LABEL[it.cat] || it.cat) : null);
 }
 // Plan items that belong to a tab show up at the top of that tab, tickable there.
 const TAB_TASKS = {
@@ -521,7 +541,7 @@ function planAiCard() {
       res.replaceChildren(
         r.summary ? h('p', {}, r.summary) : null,
         r.ops.length ? h('ul', { 'data-testid': 'plan-ai-ops' }, r.ops.map(o => h('li', {}, o.text))) : h('p', { class: 'muted' }, 'No changes proposed.'),
-        r.rejected.length ? h('p', { class: 'muted' }, `${r.rejected.length} suggested change${r.rejected.length === 1 ? ' was' : 's were'} skipped as unsafe (unknown item, past date, or already done).`) : null,
+        r.rejected.length ? h('p', { class: 'muted' }, `${r.rejected.length} suggested change${r.rejected.length === 1 ? ' was' : 's were'} skipped as unsafe (unknown item, a date in the past or after your exam, or already done).`) : null,
         apply);
     } catch (er) { res.replaceChildren(h('p', { class: 'muted' }, er.message || 'Claude is not available. Sign in under Settings → AI.')); }
     e.target.disabled = false;
@@ -582,7 +602,7 @@ function notionChecklist(plan) {
     const del = async () => { const prev = r.previousElementSibling?.querySelector('.nchk-txt'); r.remove(); const id = await ready; if (id) await save(`/plan/item/${id}`, 'DELETE'); if (prev) focusEnd(prev); };
     txt.addEventListener('blur', commit);
     txt.addEventListener('keydown', async e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(); pending(ready.then(id => ({ date, label: '', after: id })), nr => r.after(nr)); }
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!txt.textContent.trim()) return; commit(); pending(ready.then(id => ({ date, label: '', after: id })), nr => r.after(nr)); }
       else if (e.key === 'Backspace' && !txt.textContent) { e.preventDefault(); del(); }
       else if (e.key === 'ArrowUp' && r.previousElementSibling) { e.preventDefault(); focusEnd(r.previousElementSibling.querySelector('.nchk-txt')); }
       else if (e.key === 'ArrowDown' && r.nextElementSibling) { e.preventDefault(); focusEnd(r.nextElementSibling.querySelector('.nchk-txt')); }
@@ -599,7 +619,11 @@ function notionChecklist(plan) {
     return r;
   };
   items.forEach(it => list.append(row(it)));
-  const add = h('div', { class: 'nchk-add', role: 'button', tabindex: 0, onclick: () => pending({ date, label: '' }, nr => list.append(nr)) }, '+ Add item');
+  const add = h('div', { class: 'nchk-add', role: 'button', tabindex: 0, onclick: () => {
+    const last = list.lastElementChild?.querySelector('.nchk-txt');
+    if (last && !last.textContent.trim()) return last.focus(); // one blank row at a time
+    pending({ date, label: '' }, nr => list.append(nr));
+  } }, '+ Add item');
   const roll = (plan?.rollovers || []).map(it => planItemRow(it, it.date));
   return h('div', { class: 'card', style: { marginTop: '16px' } }, h('h2', {}, "Today's checklist"), list, add,
     roll.length ? [h('h3', { style: { marginTop: '14px' } }, 'Rolled over'), roll] : null);
@@ -726,7 +750,7 @@ async function questionParts() {
       const correct = v('l-correct') === '1';
       const r = await api('/attempts', { method: 'POST', body: { source: v('l-src'), external_id: v('l-ext') || undefined, concept_id: v('l-concept') || undefined, correct,
         confidence: +v('l-conf'), seconds: +v('l-sec') || undefined, my_answer: v('l-mine') || undefined, correct_answer: v('l-key') || undefined, reasoning: v('l-why') || undefined, stem_note: v('l-note') || undefined, error_categories: [...cats] } });
-      toast(r.missed_id ? 'Logged. Added to your review queue.' : 'Logged.'); go('missed');
+      toast(r.duplicate ? 'Already logged today with that result.' : r.missed_id ? 'Logged. Added to your review queue.' : 'Logged.'); await go('missed');
     } catch (er) { fail(er); } } },
     h('div', { class: 'form' },
       h('div', {}, h('label', { for: 'l-src' }, 'Source'), h('select', { id: 'l-src' }, META.sources.filter(s => s !== 'generated').map(s => h('option', {}, s)))),
@@ -734,7 +758,7 @@ async function questionParts() {
       h('div', {}, h('label', { for: 'l-concept' }, 'Concept'), conceptSelect('l-concept')),
       h('div', {}, h('label', { for: 'l-correct' }, 'Result'), h('select', { id: 'l-correct' }, h('option', { value: '0' }, 'Incorrect'), h('option', { value: '1' }, 'Correct'))),
       h('div', {}, h('label', { for: 'l-conf' }, 'Confidence'), h('select', { id: 'l-conf' }, h('option', { value: 1 }, '1 · guess'), h('option', { value: 2 }, '2 · unsure'), h('option', { value: 3, selected: true }, '3 · fairly sure'), h('option', { value: 4 }, '4 · certain'))),
-      h('div', {}, h('label', { for: 'l-sec' }, 'Seconds spent'), h('input', { id: 'l-sec', type: 'number', min: 0 })),
+      h('div', {}, h('label', { for: 'l-sec' }, 'Seconds spent'), h('input', { id: 'l-sec', type: 'number', min: 0, max: 3600 })),
       h('div', {}, h('label', { for: 'l-mine' }, 'My answer'), h('input', { id: 'l-mine', maxlength: 4 })),
       h('div', {}, h('label', { for: 'l-key' }, 'Correct answer'), h('input', { id: 'l-key', maxlength: 4 }))),
     h('label', { for: 'l-why' }, 'My reasoning at the time'), h('textarea', { id: 'l-why' }),
@@ -879,11 +903,41 @@ function answerLog(log) {
         h('span', {}, `Confidence: ${e.confidence ?? '—'}/4`), h('span', {}, `Time: ${e.seconds ? e.seconds + 's' : '—'}`), e.category ? h('span', {}, `Error: ${catLabels(e.category)}`) : null),
       e.category === 'needs_reason' && e.missed_id ? reasonPicker(e.missed_id) : null,
       ...LBL.filter(([k]) => e.responses?.[k]).map(([k, l]) => h('div', { style: { marginTop: '8px' } }, h('b', {}, l), h('div', { style: { whiteSpace: 'pre-wrap' } }, e.responses[k]))),
-      LBL.some(([k]) => e.responses?.[k]) ? null : h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No reasoning written for this one.')));
+      LBL.some(([k]) => e.responses?.[k]) ? null : h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No reasoning written for this one.'),
+      attemptControls(e)));
   const draw = f => { bar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.f === f)); const shown = log.filter(e => !f || e.result === f); listEl.replaceChildren(...shown.map(row), shown.length ? '' : h('div', { class: 'empty' }, 'Nothing in this filter.')); };
   for (const [f, l] of [['', 'All'], ['N', 'Wrong'], ['G', 'Guessed'], ['Y', 'Correct']]) bar.append(h('span', { class: 'chip', 'data-f': f, role: 'button', tabindex: 0, onclick: () => draw(f) }, `${l} (${f ? log.filter(e => e.result === f).length : log.length})`));
   draw('');
   return h('div', {}, bar, listEl);
+}
+// Fix or remove a logged attempt. Stats, review queue and XP are recomputed from what is stored afterwards.
+function attemptControls(e) {
+  const box = h('div', { style: { marginTop: '10px' } });
+  const pick = (value, options, name) => h('select', { 'aria-label': name, style: { width: 'auto' } }, options.map(([v, l]) => h('option', { value: v, selected: v === String(value) }, l)));
+  const bar = () => box.replaceChildren(h('div', { class: 'row', style: { gap: '8px' } },
+    h('button', { class: 'ghost', 'data-testid': 'attempt-edit', onclick: edit }, 'Edit attempt'),
+    h('button', { class: 'ghost bad', 'data-testid': 'attempt-delete', onclick: oneAtATime(async () => {
+      if (!confirm('Delete this attempt? Its review entry goes with it and your stats are recalculated. This cannot be undone.')) return;
+      try { await api(`/attempts/${e.id}`, { method: 'DELETE' }); drafts.delete(e.missed_id); if (activeReview?.attempt_id === e.id) activeReview = null; toast('Attempt deleted'); await go('missed'); } catch (er) { fail(er); }
+    }) }, 'Delete attempt')));
+  function edit() {
+    const correct = pick(e.result === 'N' ? '0' : '1', [['0', 'Incorrect'], ['1', 'Correct']], 'Result');
+    const conf = pick(e.confidence ?? '', [['', 'No confidence'], ['1', '1 · guess'], ['2', '2 · unsure'], ['3', '3 · fairly sure'], ['4', '4 · certain']], 'Confidence');
+    const secs = h('input', { type: 'number', min: 0, max: 3600, value: e.seconds ?? '', 'aria-label': 'Seconds spent', style: { width: '90px' } });
+    const mine = h('input', { value: e.my_answer || '', 'aria-label': 'My answer', maxlength: 4, style: { width: '70px' } });
+    const key = h('input', { value: e.correct_answer || '', 'aria-label': 'Correct answer', maxlength: 4, style: { width: '70px' } });
+    const why = h('textarea', { rows: 3, 'aria-label': 'My reasoning', style: { width: '100%' } }, e.reasoning || '');
+    box.replaceChildren(h('form', { 'data-testid': 'attempt-form', onsubmit: async ev => { ev.preventDefault();
+      try {
+        await api(`/attempts/${e.id}`, { method: 'PUT', body: { correct: correct.value === '1', confidence: conf.value === '' ? null : +conf.value, seconds: secs.value === '' ? null : +secs.value,
+          my_answer: mine.value, correct_answer: key.value, reasoning: why.value } });
+        toast('Attempt updated'); await go('missed');
+      } catch (er) { fail(er); } } },
+      h('div', { class: 'row', style: { gap: '10px', flexWrap: 'wrap' } }, correct, conf, h('label', {}, 'Seconds ', secs), h('label', {}, 'Mine ', mine), h('label', {}, 'Key ', key)),
+      why, h('div', { class: 'row', style: { gap: '8px', marginTop: '8px' } }, h('button', { class: 'primary', type: 'submit' }, 'Save attempt'), h('button', { class: 'ghost', type: 'button', onclick: bar }, 'Cancel'))));
+  }
+  bar();
+  return box;
 }
 function tuneUpCard(m) {
   const f = (k, label, ph, v) => h('div', {}, h('label', {}, label), h('textarea', { 'data-k': k, placeholder: ph }, v ?? m[k] ?? ''));
@@ -1025,8 +1079,8 @@ function missedCard(m, target, dueItem) {
       h('button', { onclick: () => go('curriculum') }, 'Fix: review topic'),
       h('button', { onclick: () => { const front = h('input', { placeholder: 'Front: one atomic question', value: m.concept_name ? `${m.concept_name}: ` : '' }), back = h('input', { placeholder: 'Back: short answer', value: tx('corrected_understanding')?.value || '' });
         cardForm.replaceChildren(h('div', { class: 'card', style: { background: 'var(--panel-2)', margin: '8px 0' } }, front, back,
-          h('button', { class: 'primary', onclick: async () => { if (!front.value.trim() || !back.value.trim()) return toast('Fill front and back');
-            try { const r = await api('/anki/card', { method: 'POST', body: { front: front.value, back: back.value, tags: 'ascend_review' } }); toast(r.added ? `Card added to "${r.deck}"` : `Not added: ${r.reason}`); if (r.added) cardForm.replaceChildren(); } catch (e) { fail(e); } } }, 'Add to Anki'))); } }, 'Fix: make Anki card'),
+          h('button', { class: 'primary', onclick: oneAtATime(async () => { if (!front.value.trim() || !back.value.trim()) return toast('Fill front and back');
+            try { const r = await api('/anki/card', { method: 'POST', body: { front: front.value, back: back.value, tags: 'ascend_review' } }); toast(r.added ? `Card added to "${r.deck}"` : `Not added: ${r.reason}`); if (r.added) cardForm.replaceChildren(); } catch (e) { fail(e); } }) }, 'Add to Anki'))); } }, 'Fix: make Anki card'),
       h('button', { class: 'primary', onclick: () => card.querySelector('[data-save]').click() }, 'Save'),
       h('button', { class: 'ghost', onclick: () => (body.hidden = !body.hidden) }, 'Full diagnosis')),
     reviewBox(m, target), coachEl, cardForm);
@@ -1076,10 +1130,10 @@ VIEWS.anki = async () => {
         h('td', {}, h('button', { class: 'ghost', onclick: () => openTutor(`This Anki card keeps failing (${l.lapses} lapses): "${l.front}". Is the card badly written or is this a real concept gap? Suggest a better card if needed.`, { screen: 'anki' }) }, 'Diagnose'))))) : h('div', { class: 'empty' }, 'None')),
       h('div', { class: 'card c6' }, h('h2', {}, 'Slowest cards'), a.slow.length ? h('table', {}, a.slow.map(l => h('tr', {}, h('td', {}, l.front), h('td', { class: 'muted' }, `${(l.avg_ms / 1000).toFixed(1)}s`)))) : h('div', { class: 'empty' }, 'Needs 3+ reviews per card'),
         h('p', { class: 'muted', style: { fontSize: '12px' } }, 'Times over 60 s are capped as idle. Slow is not automatically bad.')),
-      h('div', { class: 'card c6' }, h('h2', {}, 'Add a card'), h('div', { class: 'row' }, typeSel, deckSel), tagsIn, front, back, h('button', { class: 'primary', style: { marginTop: '8px' }, onclick: async () => {
+      h('div', { class: 'card c6' }, h('h2', {}, 'Add a card'), h('div', { class: 'row' }, typeSel, deckSel), tagsIn, front, back, h('button', { class: 'primary', style: { marginTop: '8px' }, onclick: oneAtATime(async () => {
         const cloze = typeSel.value === 'cloze';
         const body = cloze ? { type: 'cloze', text: front.value, extra: back.value } : { type: 'basic', front: front.value, back: back.value };
-        try { const r = await api('/anki/card', { method: 'POST', body: { ...body, deck: deckSel.value, tags: tagsIn.value } }); toast(r.added ? `Added to "${r.deck}"` : `Not added: ${r.reason}`); if (r.added) { front.value = ''; back.value = ''; } } catch (e) { fail(e); } } }, 'Add to Anki'),
+        try { const r = await api('/anki/card', { method: 'POST', body: { ...body, deck: deckSel.value, tags: tagsIn.value } }); toast(r.added ? `Added to "${r.deck}"` : `Not added: ${r.reason}`); if (r.added) { front.value = ''; back.value = ''; } } catch (e) { fail(e); } }) }, 'Add to Anki'),
         h('p', { class: 'muted', style: { fontSize: '12px' } }, dk.live ? 'Duplicate-checked. Never overwrites existing notes.' : 'Duplicate-checked. Never overwrites existing notes. Deck list is from the last sync because Anki is not reachable right now.')),
       h('div', { class: 'card c12' }, h('h2', {}, 'Studying now (Anki add-on)'),
         !live.connected ? h('div', {}, h('p', { class: 'muted' }, 'The add-on has not reported anything yet. Download MCAT-Ascend-Anki-Addon.ankiaddon from the latest release on GitHub (same page as the app installer), double-click it, restart Anki, then paste this key into the add-on Config (Tools > Add-ons > MCAT Ascend > Config):'),
@@ -1133,20 +1187,38 @@ VIEWS.curriculum = async () => {
 };
 
 // ---------- Exams ----------
+let examEditing = null; // id of the exam loaded into the form, or null when logging a new one
 VIEWS.exams = async () => {
   const t = await api('/exams');
+  const old = t.exams.find(e => e.id === examEditing) || null;
+  if (!old) examEditing = null;
   const v = id => document.getElementById(id).value;
-  const form = h('form', { class: 'form', onsubmit: async e => { e.preventDefault();
-    try { await api('/exams', { method: 'POST', body: { taken_on: v('e-date'), provider: v('e-prov'), name: v('e-name'), total: v('e-total') || undefined, cp: v('e-cp'), cars: v('e-cars'), bb: v('e-bb'), ps: v('e-ps'), notes: v('e-notes') } });
-      toast('Exam logged'); go('exams'); } catch (er) { fail(er); } } },
-    ...[['e-date', 'Date', 'date'], ['e-prov', 'Provider', 'text', 'AAMC'], ['e-name', 'Exam name', 'text', 'FL 1'], ['e-total', 'Total (auto if sections given)', 'number'], ['e-cp', 'C/P', 'number'], ['e-cars', 'CARS', 'number'], ['e-bb', 'B/B', 'number'], ['e-ps', 'P/S', 'number'], ['e-notes', 'Notes', 'text']]
-      .map(([id, l, type, ph]) => h('div', {}, h('label', { for: id }, l, id === 'e-total' ? eyeButton() : null), h('input', { id, type: type === 'number' && scoresHidden() ? 'password' : type, 'data-score-input': type === 'number' ? '' : null, inputmode: type === 'number' ? 'numeric' : null, autocomplete: type === 'number' ? 'off' : null, placeholder: ph || '', value: id === 'e-prov' ? 'AAMC' : null, min: type === 'number' ? (id === 'e-total' ? 472 : 118) : null, max: type === 'number' ? (id === 'e-total' ? 528 : 132) : null }))),
-    h('div', { style: { alignSelf: 'end' } }, h('button', { class: 'primary', type: 'submit' }, 'Log exam')));
+  const FIELDS = [['e-date', 'Date', 'date', '', 'taken_on'], ['e-prov', 'Provider', 'text', 'AAMC', 'provider'], ['e-name', 'Exam name', 'text', 'FL 1', 'name'], ['e-total', 'Total (auto if sections given)', 'number', '', 'total'],
+    ['e-cp', 'C/P', 'number', '', 'cp'], ['e-cars', 'CARS', 'number', '', 'cars'], ['e-bb', 'B/B', 'number', '', 'bb'], ['e-ps', 'P/S', 'number', '', 'ps'], ['e-notes', 'Notes', 'text', '', 'notes']];
+  const initial = (id, key) => old ? old[key] ?? '' : id === 'e-prov' ? 'AAMC' : id === 'e-date' ? localToday() : null;
+  const form = h('form', { class: 'form', id: 'exam-form', onsubmit: async e => { e.preventDefault();
+    const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+    const sections = ['cp', 'cars', 'bb', 'ps'].map(k => v('e-' + k));
+    // with all four sections the total is their sum, so a stale total is not sent along
+    const body = { taken_on: v('e-date'), provider: v('e-prov'), name: v('e-name'), total: sections.every(Boolean) && old ? null : v('e-total') || null, cp: sections[0], cars: sections[1], bb: sections[2], ps: sections[3], notes: v('e-notes') };
+    try {
+      await api(old ? `/exams/${old.id}` : '/exams', { method: old ? 'PUT' : 'POST', body });
+      toast(old ? 'Exam updated' : 'Exam logged'); examEditing = null; await go('exams');
+    } catch (er) { btn.disabled = false; fail(er); } } },
+    ...FIELDS.map(([id, l, type, ph, key]) => h('div', {}, h('label', { for: id }, l, id === 'e-total' ? eyeButton() : null), h('input', { id, type: type === 'number' && scoresHidden() ? 'password' : type, 'data-score-input': type === 'number' ? '' : null, inputmode: type === 'number' ? 'numeric' : null, autocomplete: type === 'number' ? 'off' : null, placeholder: ph, value: initial(id, key), min: type === 'number' ? (id === 'e-total' ? 472 : 118) : null, max: type === 'number' ? (id === 'e-total' ? 528 : 132) : id === 'e-date' ? localToday() : null }))),
+    h('div', { class: 'row', style: { alignSelf: 'end', gap: '8px' } }, h('button', { class: 'primary', type: 'submit' }, old ? 'Save changes' : 'Log exam'),
+      old ? h('button', { class: 'ghost', type: 'button', onclick: () => { examEditing = null; go('exams'); } }, 'Cancel') : null));
+  const actions = e => h('div', { class: 'row', style: { gap: '6px' } },
+    h('button', { class: 'ghost', 'data-testid': 'exam-edit', 'aria-label': `Edit exam ${e.taken_on} ${e.provider}`, onclick: async () => { examEditing = e.id; await go('exams'); document.getElementById('e-date')?.focus(); } }, 'Edit'),
+    h('button', { class: 'ghost bad', 'data-testid': 'exam-delete', 'aria-label': `Delete exam ${e.taken_on} ${e.provider}`, onclick: oneAtATime(async () => {
+      if (!confirm(`Delete the ${e.provider} exam from ${fmtDate(e.taken_on)}? This cannot be undone.`)) return;
+      try { await api(`/exams/${e.id}`, { method: 'DELETE' }); if (examEditing === e.id) examEditing = null; toast('Exam deleted'); await go('exams'); } catch (er) { fail(er); }
+    }) }, 'Delete'));
   return page('Full-Length Exams', 'exams', null, h('div', { class: 'grid' },
     h('div', { class: 'card c12' }, h('h2', {}, 'Trajectory', info('readiness'), eyeButton()), scoreChart(t.exams.filter(e => e.total).map((e, i) => ({ x: e.taken_on, y: e.total, y2: t.rolling[i]?.avg3 })), { min: 472, max: 528, label: fmtDate })),
-    h('div', { class: 'card c12' }, h('h2', {}, 'Log an exam'), form),
-    h('div', { class: 'card c12' }, t.exams.length ? h('table', {}, h('tr', {}, ['Date', 'Provider', 'Name', 'Total', 'C/P', 'CARS', 'B/B', 'P/S', 'Notes'].map(x => h('th', {}, x))),
-      [...t.exams].reverse().map(e => h('tr', {}, [fmtDate(e.taken_on), e.provider, e.name, ...[e.total, e.cp, e.cars, e.bb, e.ps].map(scoreSpan), e.notes].map(x => h('td', {}, x ?? '—'))))) : h('div', { class: 'empty' }, 'No exams yet.'))));
+    h('div', { class: 'card c12' }, h('h2', {}, old ? 'Edit exam' : 'Log an exam'), form),
+    h('div', { class: 'card c12', style: { overflowX: 'auto' } }, t.exams.length ? h('table', { 'data-testid': 'exam-table' }, h('tr', {}, ['Date', 'Provider', 'Name', 'Total', 'C/P', 'CARS', 'B/B', 'P/S', 'Notes', ''].map(x => h('th', {}, x))),
+      [...t.exams].reverse().map(e => h('tr', {}, [fmtDate(e.taken_on), e.provider, e.name, ...[e.total, e.cp, e.cars, e.bb, e.ps].map(scoreSpan), e.notes].map(x => h('td', {}, x ?? '—')), h('td', {}, actions(e))))) : h('div', { class: 'empty' }, 'No exams yet.'))));
 };
 
 // ---------- Analytics ----------
@@ -1459,7 +1531,7 @@ VIEWS.topic = async id => {
     go(current);
   };
   const form = h('form', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', marginTop: '8px' }, onsubmit: async e => { e.preventDefault();
-    try { await api(`/topic/${id}/link`, { method: 'POST', body: { title: title.value, url: url.value } }); toast('Link saved'); go(current); } catch (er) { fail(er); } } },
+    try { await api(`/topic/${id}/link`, { method: 'POST', body: { title: title.value, url: url.value } }); toast('Link saved'); await go(current); } catch (er) { fail(er); } } },
     title, url, h('button', { 'data-testid': 'topic-link-save' }, saved ? 'Change link' : 'Add link'));
   const l = d.lockin, mark = ok => h('span', { class: 'tag ' + (ok ? 'good' : 'warn') }, ok ? 'Met' : 'Not yet');
   const row = p => h('div', { class: 'practice-row', 'data-attempt': p.attempt_id, style: { padding: '10px 0', borderBottom: '1px solid var(--line)' } },
@@ -1503,7 +1575,7 @@ VIEWS.videos = async () => {
       ? h('div', { class: 'card', style: { background: 'var(--panel-2)', marginTop: '6px' } }, h('div', { class: 'muted', style: { fontSize: '12px' } }, 'After listening, answer from memory (written by the tutor from the concept, not from the audio):'), h('div', { 'data-q': m.id }, m.question))
       : h('div', { style: { marginTop: '6px' } }, h('button', { class: 'ghost', onclick: async e => { e.target.disabled = true; try { const r = await api(`/media/${m.id}/question`, { method: 'POST' }); if (r.question) go('videos'); else { toast(r.reason || 'No question written'); e.target.disabled = false; } } catch (er) { fail(er); e.target.disabled = false; } } }, 'Write a retrieval question'))) : null);
   const form = h('form', { class: 'form', id: 'media-form', onsubmit: async e => { e.preventDefault();
-    try { await api('/media', { method: 'POST', body: { kind: val('m-kind'), title: val('m-title'), url: val('m-url'), concept_id: val('m-concept') || null, start: val('m-start') } }); toast('Added'); go('videos'); } catch (er) { fail(er); } } },
+    try { await api('/media', { method: 'POST', body: { kind: val('m-kind'), title: val('m-title'), url: val('m-url'), concept_id: val('m-concept') || null, start: val('m-start') } }); toast('Added'); await go('videos'); } catch (er) { fail(er); } } },
     h('div', {}, h('label', { for: 'm-kind' }, 'Type'), h('select', { id: 'm-kind' }, Object.entries(MEDIA_KINDS).map(([k, v]) => h('option', { value: k }, v)))),
     h('div', {}, h('label', { for: 'm-title' }, 'Title'), h('input', { id: 'm-title', required: true, maxlength: 200 })),
     h('div', {}, h('label', { for: 'm-url' }, 'Link (https://…)'), h('input', { id: 'm-url', type: 'url', required: true })),
@@ -1766,7 +1838,7 @@ VIEWS.settings = async () => {
   const days = new Set(p.rest_days);
   const save = async body => { try { PROFILE = await api('/profile', { method: 'PUT', body }); applyTheme(); renderCountdown(); toast('Saved'); } catch (e) { fail(e); } };
   const val = id => document.getElementById(id).value;
-  const resForm = h('form', { class: 'form', onsubmit: async e => { e.preventDefault(); try { await api('/resources', { method: 'POST', body: { provider: val('r-prov'), name: val('r-name'), kind: val('r-kind'), start_date: val('r-start'), expires_on: val('r-exp'), total_items: val('r-total'), completed_items: val('r-done'), priority: val('r-pri') } }); toast('Resource added'); go('settings'); } catch (er) { fail(er); } } },
+  const resForm = h('form', { class: 'form', onsubmit: async e => { e.preventDefault(); try { await api('/resources', { method: 'POST', body: { provider: val('r-prov'), name: val('r-name'), kind: val('r-kind'), start_date: val('r-start'), expires_on: val('r-exp'), total_items: val('r-total'), completed_items: val('r-done'), priority: val('r-pri') } }); toast('Resource added'); await go('settings'); } catch (er) { fail(er); } } },
     ...[['r-prov', 'Provider', 'text', 'UWorld'], ['r-name', 'Name', 'text', 'Qbank'], ['r-start', 'Start', 'date'], ['r-exp', 'Expires', 'date'], ['r-total', 'Total items', 'number'], ['r-done', 'Completed', 'number']].map(([id, l, t, ph]) => h('div', {}, h('label', { for: id }, l), h('input', { id, type: t, placeholder: ph || '', min: t === 'number' ? 0 : null }))),
     h('div', {}, h('label', { for: 'r-kind' }, 'Kind'), h('select', { id: 'r-kind' }, ['qbank', 'full-length', 'content', 'video', 'other'].map(k => h('option', {}, k)))),
     h('div', {}, h('label', { for: 'r-pri' }, 'Priority'), h('select', { id: 'r-pri' }, [1, 2, 3].map(n => h('option', { value: n, selected: n === 2 }, n)))),
@@ -2153,7 +2225,7 @@ const closeRowMenu = () => document.querySelector('.row-menu')?.remove();
 document.addEventListener('pointerdown', e => { if (!e.target.closest?.('.row-menu')) closeRowMenu(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenu(); });
 let wheelLock = 0; // trackpad momentum keeps firing after a row is gone; it must not delete the next one
-function rowGestures(row, handle, { onDelete, onEdit, onDrop }) {
+function rowGestures(row, handle, { onDelete, onEdit, onDrop, moveItem, onMoved }) {
   let held = false; // true once a drag or swipe happened, so the click that follows is ignored
   const release = () => setTimeout(() => (held = false), 0);
   const track = (move, up) => {
@@ -2182,7 +2254,8 @@ function rowGestures(row, handle, { onDelete, onEdit, onDrop }) {
     closeRowMenu();
     const menu = h('div', { class: 'row-menu', role: 'menu' },
       onEdit ? h('button', { role: 'menuitem', onclick: () => { menu.remove(); onEdit(); } }, 'Edit') : null,
-      h('button', { role: 'menuitem', class: 'bad', onclick: () => { menu.remove(); onDelete(); } }, 'Delete'));
+      h('button', { role: 'menuitem', class: 'bad', onclick: () => { menu.remove(); onDelete(); } }, 'Delete'),
+      moveItem ? movePicker(moveItem, onMoved) : null);
     row.append(menu); menu.querySelector('button').focus({ preventScroll: true });
   });
   const slide = dx => { row.style.transform = dx < 0 ? `translateX(${dx}px)` : ''; row.classList.toggle('swiping', dx < -80); };
@@ -2297,6 +2370,32 @@ const sessOrder = (date, steps) => {
 };
 const saveOrder = (date, steps) => { try { localStorage.setItem('sess-order-' + date, JSON.stringify(steps.map(x => x.key))); } catch {} };
 const setFocus = on => document.body.classList.toggle('focus-mode', on);
+let addingItem = false; // kept outside the view: a re-render makes a new input while the first add is still going
+// End-of-day reflection: saved as you type, with the past few listed under it.
+const reflection = { chain: Promise.resolve(), flush: null };
+addEventListener('pagehide', () => reflection.flush?.(true));
+function reflectionBox(data) {
+  data.saved ??= data.body;
+  let timer;
+  const status = h('span', { class: 'muted small', role: 'status', 'data-testid': 'reflect-status' }, data.body ? (data.body === data.saved ? 'Saved' : 'Saving…') : '');
+  const put = body => api('/reflection', { method: 'PUT', body: { date: data.date, body }, keepalive: true });
+  const save = leaving => {
+    clearTimeout(timer);
+    const body = data.body;
+    if (body === data.saved) return reflection.chain;
+    data.saved = body;
+    const done = () => { if (data.body === body) status.textContent = 'Saved'; };
+    const failed = er => { data.saved = null; status.textContent = 'Not saved'; fail(er); };
+    // one save after another, so an older text never lands on top of a newer one; a closing page cannot wait
+    return (reflection.chain = (leaving === true ? put(body) : reflection.chain.then(() => put(body))).then(done, failed));
+  };
+  reflection.flush = save;
+  const ta = h('textarea', { rows: 3, maxlength: 4000, 'aria-label': 'Reflection', 'data-testid': 'reflect-text', placeholder: 'What went wrong today, what to fix tomorrow.',
+    oninput: () => { data.body = ta.value; status.textContent = 'Saving…'; clearTimeout(timer); timer = setTimeout(save, 600); }, onblur: () => save() }, data.body);
+  return h('div', {}, ta, status,
+    data.history.length ? h('details', { 'data-testid': 'reflect-history' }, h('summary', {}, `Past reflections (${data.history.length})`),
+      data.history.map(x => h('div', { style: { marginTop: '6px' } }, h('b', {}, fmtDate(x.date)), h('div', { class: 'why', style: { whiteSpace: 'pre-wrap' } }, x.body)))) : null);
+}
 VIEWS.session = async () => {
   const s = await api('/session/today');
   openMissed = s.open_missed; renderNav();
@@ -2304,7 +2403,13 @@ VIEWS.session = async () => {
   s.steps = sessOrder(s.date, s.steps);
   const allSteps = s.steps.slice();
   s.steps = allSteps.filter(x => !hidden.includes(x.key));
-  if (hidden.length) s.total_minutes = s.steps.reduce((a, x) => a + (x.minutes || 0), 0);
+  if (hidden.length) {
+    s.total_minutes = s.steps.reduce((a, x) => a + (x.minutes || 0), 0);
+    const hours = Math.round(s.total_minutes / 6) / 10;
+    for (const x of s.steps) if (x.source === 'start') x.script = x.script.replace(/about [\d.]+ hours?/, `about ${hours} hour${hours === 1 ? '' : 's'}`);
+  }
+  await reflection.flush?.();
+  const reflect = await api('/reflection?date=' + s.date);
   const checklist = await checklistBlock(!s.steps.length);
   const weekErrors = await weekErrorsCard();
   if (!s.steps.length) { SESS.paint = null; SESS.key = null; }
@@ -2384,7 +2489,9 @@ VIEWS.session = async () => {
         amounts,
         h('span', { class: 'muted' }, `${x.minutes}m`),
         handle);
-      rowGestures(row, handle, { onDelete: del, onEdit: edit, onDrop: keys => {
+      // plan rows can be moved to another day; a carried-over row still belongs to its original date
+      const moveItem = isPlan ? { id: x.ref_id, date: x.date, label: x.title } : null;
+      rowGestures(row, handle, { onDelete: del, onEdit: edit, moveItem, onMoved: () => { if (SESS.key === x.key) SESS.key = null; if (SESS.tkey === x.key) clearTimer(); }, onDrop: keys => {
         s.steps.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
         SESS.i = Math.max(0, s.steps.findIndex(y => !y.done)); // the focus card and timer follow the top unfinished item
         if (SESS.tkey && SESS.tkey !== s.steps[SESS.i].key && !SESS.endsAt) clearTimer(); // a paused timer for another item resets
@@ -2393,7 +2500,13 @@ VIEWS.session = async () => {
       } });
       return row;
     }), h('input', { class: 'nchk-add', 'data-testid': 'sess-add', placeholder: '+ Add item (Enter to save)',
-      onkeydown: async e => { if (e.key !== 'Enter' || !e.target.value.trim()) return; const label = e.target.value.trim(); e.target.disabled = true; try { await api('/plan/item', { method: 'POST', body: { date: s.date, label } }); SESS.addFocus = true; go(current); } catch (er) { e.target.disabled = false; fail(er); } } }));
+      onkeydown: async e => {
+        if (e.key !== 'Enter' || !e.target.value.trim() || addingItem) return;
+        const input = e.target, label = input.value.trim(); addingItem = true; input.disabled = true;
+        try { await api('/plan/item', { method: 'POST', body: { date: s.date, label } }); input.value = ''; SESS.addFocus = true; await go(current); }
+        catch (er) { input.disabled = false; fail(er); }
+        finally { addingItem = false; }
+      } }));
     const addBelow = () => document.querySelector('[data-testid=sess-add]')?.focus();
     wrap.replaceChildren(
       h('div', { class: 'card focus-card focus-keep', 'data-testid': 'session-step' },
@@ -2408,7 +2521,7 @@ VIEWS.session = async () => {
             h('button', { class: 'ghost', title: 'Read aloud', onclick: () => speak(st.script) }, '🔊')),
           choices,
           links.length ? h('div', { class: 'row', 'data-testid': 'session-links' }, h('span', { class: 'muted small' }, 'Open:'), ...links.map(([v, label]) => h('a', { href: '#' + v, class: 'tag' }, label))) : null,
-          st.stage === 'reflect' || st.source === 'reflect' ? h('textarea', { rows: 3, placeholder: 'What went wrong today, what to fix tomorrow. (Not saved; paste into your notes.)' }) : null)),
+          st.stage === 'reflect' || st.source === 'reflect' ? reflectionBox(reflect) : null)),
       h('div', { class: 'card focus-keep' }, h('div', { class: 'row between' }, h('h3', {}, `Today's list · ${doneCount}/${s.steps.length} · ${s.total_minutes} min`, info('mission')),
         h('button', { class: 'ghost', onclick: async () => { saveHidden(s.date, hiddenKeys(s.date).filter(k => !k.startsWith('task:'))); await api('/mission/regenerate', { method: 'POST' }); toast('Mission rebuilt from latest data'); go(current); } }, 'Regenerate')), list));
     updateMini();
