@@ -6,6 +6,7 @@ import { seedCurriculum } from '../server/engine/curriculum.js';
 import * as S from '../server/engine/services.js';
 import { classifyNote, categoryFromLabel, studentNotes, reclassifyMisses, ERROR_CATEGORIES, ERROR_LABELS } from '../server/engine/errorTypes.js';
 import { trackerReport } from '../server/engine/tracker.js';
+import { SHORT_NOTES, SENTENCE_NOTES } from './fixtures/miss-notes.js';
 
 const fresh = () => { const db = openDb(':memory:'); seedCurriculum(db); return db; };
 const typesOf = (db, id) => S.listMissed(db).find(m => m.id === id).categories;
@@ -34,7 +35,7 @@ for (const [cat, notes] of Object.entries(CASES)) test(`own-words note reads as 
 
 test('the seven types, and nothing is invented from an empty or vague note', () => {
   assert.equal(ERROR_CATEGORIES.length, 7);
-  for (const note of ['', '   ', 'idk', 'i got it wrong', 'i guessed', 'confused', 'not sure why', 'i chose C', 'i knew the content', 'it was not careless'])
+  for (const note of ['', '   ', 'idk', 'i got it wrong', 'confused', 'not sure why', 'i chose C', 'i knew the content', 'it was not careless'])
     assert.equal(classifyNote(note), null, JSON.stringify(note));
 });
 
@@ -111,4 +112,46 @@ test('backfill types old untyped misses from their note, once, leaving old picks
   assert.deepEqual(typesOf(db, picked.missed_id), ['timing']);
   assert.deepEqual(typesOf(db, blank.missed_id), []);
   assert.deepEqual(db.prepare('SELECT DISTINCT updated_at FROM missed_review').all().map(r => r.updated_at), ['2026-01-01T00:00:00.000Z']);
+});
+
+for (const [name, notes] of [['short', SHORT_NOTES], ['sentence', SENTENCE_NOTES]]) test(`at least 85% of the invented ${name} notes are typed correctly`, t => {
+  const wrong = notes.filter(([note, cat]) => classifyNote(note) !== cat).map(([note, cat]) => `${note} -> ${classifyNote(note)} (expected ${cat})`);
+  t.diagnostic(`${notes.length - wrong.length}/${notes.length} correct`);
+  assert.ok((notes.length - wrong.length) / notes.length >= 0.85, wrong.join('\n'));
+});
+
+test('first-person patterns, decimals, "idk" and the extra labels', () => {
+  for (const [note, cat] of [['I thought enzymes changed delta G', 'content_gap'], ['confused osmolarity with tonicity', 'content_gap'], ['no clue', 'content_gap'],
+    ['i got 2.5 but it was 25', 'equation_math'], ['4.5 min on one question', 'timing'], ['1.5 min on it', null], ['idk', null], ['idk the citric acid cycle', 'content_gap'],
+    ['eliminated the wrong one', 'logic_reasoning'], ['i guessed', 'logic_reasoning'], ['rushed', 'timing'], ['bubbled the wrong one', 'carelessness'], ["didn't look at the table", 'passage_comprehension']])
+    assert.equal(classifyNote(note), cat, note);
+  for (const [label, cat] of [['Passage comp', 'passage_comprehension'], ['Passage', 'passage_comprehension'], ['Comprehension', 'passage_comprehension'],
+    ['Q comp', 'question_comprehension'], ['Question comp', 'question_comprehension'], ['Silly', 'carelessness']])
+    assert.equal(categoryFromLabel(label), cat, label);
+});
+
+test('the student\'s other fields are read, and a long time types a miss the words do not', () => {
+  for (const k of ['time_note', 'strategy_note', 'corrected_understanding', 'path_to_correct'])
+    assert.equal(classifyNote(studentNotes({ [k]: 'ran out of time' })), 'timing', k);
+  const db = fresh();
+  const slow = miss(db, undefined, { seconds: 150 }), quick = miss(db, undefined, { seconds: 149 }), said = miss(db, 'silly mistake', { seconds: 400 });
+  assert.deepEqual(slow.categories, ['timing']);
+  assert.deepEqual(quick.categories, []);
+  assert.deepEqual(said.categories, ['carelessness']);
+  assert.equal(db.prepare('SELECT category_source s FROM missed_review WHERE id=?').get(slow.missed_id).s, 'auto');
+  S.reviewMissed(db, quick.missed_id, { time_note: 'spent 5 min on this' });
+  assert.deepEqual(typesOf(db, quick.missed_id), ['timing']);
+});
+
+test('clearing every picked type hands the miss back to the note', () => {
+  const db = fresh();
+  const a = miss(db, 'silly mistake', { error_categories: ['content_gap'] });
+  S.reviewMissed(db, a.missed_id, { categories: [] });
+  assert.deepEqual(typesOf(db, a.missed_id), ['carelessness']);
+  assert.equal(db.prepare('SELECT category_source s FROM missed_review WHERE id=?').get(a.missed_id).s, 'auto');
+  const b = miss(db, undefined, { error_categories: ['timing'] });
+  S.reviewMissed(db, b.missed_id, { categories: [] });
+  assert.deepEqual(typesOf(db, b.missed_id), []);
+  S.reviewMissed(db, b.missed_id, { why_wrong: 'forgot the formula' });
+  assert.deepEqual(typesOf(db, b.missed_id), ['equation_math']);
 });

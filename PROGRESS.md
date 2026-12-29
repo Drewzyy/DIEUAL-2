@@ -347,3 +347,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.71: Edit, delete and log amounts on Today's daily tasks directly; daily tasks sync
 - 0.15.72: Missed questions typed from your own note into 7 error types; Needs your reason picker
 - 0.15.73: Audit fixes: edit/delete exams and attempts, move to day, saved reflections, input validation
+- 0.15.74: Error sorter reads first-person notes, time/strategy fields, slow-miss timing fallback, tracker label aliases; 390px layout fixes

@@ -19,9 +19,9 @@ export const canonList = list => [...new Set((list || []).map(canonCategory).fil
 const VOCAB = ['careless', 'carelessness', 'content', 'knowledge', 'formula', 'equation', 'calculation', 'calculate', 'calculator', 'passage', 'paragraph',
   'question', 'comprehension', 'understand', 'understood', 'understanding', 'misread', 'misunderstood', 'forgot', 'forgotten', 'remember', 'timing', 'rushed',
   'guessed', 'accident', 'accidentally', 'reasoning', 'distractor', 'conversion', 'arithmetic', 'algebra', 'skimmed', 'concept', 'memorize',
-  'learned', 'studied', 'mistake', 'messed', 'assumed', 'asking', 'picked', 'clicked', 'attention', 'overthought', 'conclusion'];
+  'learned', 'studied', 'recognize', 'mistake', 'messed', 'assumed', 'asking', 'picked', 'clicked', 'attention', 'overthought', 'conclusion'];
 const REAL = new Set(['missed', 'massed', 'context', 'contest', 'contents', 'contend', 'passes', 'passed', 'message', 'massage', 'leaned', 'packed', 'kicked', 'picket', 'pushed',
-  'crushed', 'brushed', 'masking', 'tasking', 'asking', 'timid', 'forget', 'forgets', 'concert', 'consent', 'guessing', 'messes', 'misled']);
+  'crushed', 'brushed', 'masking', 'tasking', 'asking', 'timid', 'forget', 'forgets', 'concert', 'consent', 'guessing', 'messes', 'misled', 'calculated']);
 
 function distance(a, b) { // edit distance where swapping two neighbours counts once
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -44,9 +44,10 @@ function repair(word) {
   }
   return best;
 }
-/** Lower case, no apostrophes, typos repaired; clause breaks become "|" so a rule never spans two sentences. */
+/** Lower case, no apostrophes, typos repaired; clause breaks become "|" so a rule never spans two sentences.
+ *  A decimal point becomes "p" ("2.5" -> "2p5") so it does not read as the end of a sentence. */
 export function normalizeNote(text) {
-  return String(text || '').toLowerCase().replace(/['’`]/g, '').replace(/[.!?;\n,]+/g, ' | ').replace(/[^a-z0-9|]+/g, ' ')
+  return String(text || '').toLowerCase().replace(/['’`]/g, '').replace(/(\d)\.(?=\d)/g, '$1p').replace(/\b(?:idk|dunno)\b/g, 'dont know').replace(/[.!?;\n,]+/g, ' | ').replace(/[^a-z0-9|]+/g, ' ')
     .split(' ').filter(Boolean).map(repair).join(' ')
     .replace(/\b(did|does|do|could|was|have|would|should) not\b/g, '$1nt').replace(/\b(did|does|could|was) n?t\b/g, '$1nt')
     .replace(/\b(dint|didint|ddint|didnot)\b/g, 'didnt').replace(/\bcan not\b|\bcannot\b/g, 'cant').replace(/\bkno\b/g, 'know');
@@ -57,31 +58,39 @@ const G = '(?: [a-z0-9]+){0,3}'; // up to three words in between, same clause
 const DIDNT = '(?:didnt|dont|couldnt|cant|did|never)?';
 const NOT_GET = '(?:didnt|couldnt|dont|cant|never)(?: really| fully| actually| quite)? (?:understand|understood|get|follow|comprehend|know)';
 const READ_BADLY = '(?:misread|missread|misunderstood|misinterpreted|skimmed|missed|overlooked|read wrong|didnt (?:read|see|notice|catch|understand|get|follow))';
-const FORGOT = '(?:forgot|forget|forgotten|didnt (?:know|remember|recall)|couldnt (?:remember|recall)|blanked on|wrong|incorrect)';
+const FORGOT = '(?:never (?:learned|learnt|memorized)|forgot|forget|forgotten|didnt (?:know|remember|recall)|couldnt (?:remember|recall)|blanked on|wrong|incorrect)';
 const PASSAGE = '(?:passage|paragraph|figure|graph|table|study|experiment|data|author|text|excerpt|article)';
 const ASK = '(?:question|stem|prompt|wording|q)';
+const NUM = '[0-9]+(?:p[0-9]+)?';
+const VISUAL = '(?:figure|fig|table|graph|diagram)';
 const r = (source, weight) => [new RegExp(`\\b(?:${source})`), weight];
 const RULES = {
   timing: [
     r('(?:ran|run|running|runs) (?:out of|short on|low on) time', 4), r('time (?:ran|was running) out', 4), r('(?:out of|not enough|no more|low on|short on) time', 4),
     r('(?:took|taking|take)(?: me)? (?:way )?(?:too long|forever)', 4), r('(?:spent|spend|spending|wasted) (?:way )?(?:too (?:long|much time)|so long)', 4),
     r('too slow', 3), r('time pressure', 4), r('timed out', 3), r('(?:only|had) (?:had )?[0-9]+ (?:seconds|secs|sec) left', 4),
-    r('timing', 3), r('(?:rushed|rushing|rush)', 2),
+    r('(?:didnt|did never) (?:have|get)(?: enough)? time', 4), r('(?:too|so) long on', 4),
+    r('(?:[3-9]|[1-9][0-9]+)(?:p[0-9]+)? ?(?:min|mins|minute|minutes) on', 4), // under 3 minutes on one question is normal pace
+    r('timing', 3), r('(?:rushed|rushing|rush)', 2), // "rushed" could be carelessness; it counts as timing (pace is what was said)
   ],
   carelessness: [
     r('careles+(?:ness|ly)?', 5), r('(?:silly|stupid|dumb) (?:mistake|error|miss)', 4), r('(?:by )?accident(?:al|ally)?', 4), r('mis ?click(?:ed)?', 4),
     r('meant to (?:pick|click|choose|select|put|answer|mark)', 4), r(`(?:wasnt|not|didnt) (?:pay|paying)${G} attention`, 4), r('zoned out', 3), r('autopilot', 3),
     r('(?:knew|had) (?:it|this|the answer|the right answer) (?:but|and still)', 3), r('didnt (?:double )?check', 2), r('fat finger', 4),
     r(`(?:misread|missread)${G} (?:answer|choice|option|letter|number|value|unit|units|sign)`, 4), r('(?:read|went) too (?:fast|quick|quickly)', 3),
-    r('(?:misread|missread)', 2),
+    r('(?:misread|missread)', 2), r('silly', 4), r('bubbled(?: in)?', 4), r('clicked(?: on)?(?: the)? wrong', 4),
   ],
   content_gap: [
+    // a belief the student states ("I thought X") is usually a fact they had wrong; anything more specific outranks it
+    r('(?<=^|\\| |i )thought(?! it was asking| it wanted| about| so\\b| i\\b| of\\b)', 2),
+    r('dont know(?! ?(?:\\||$)| (?:honestly|why|tbh|lol|man|bro|what happened))', 3), r('(?:didnt|dont|did not) recogni[sz]e', 3),
+    r('no clue', 3), r('forgot what', 3),
     r('content (?:gap|issue|problem|error|mistake)', 5), r('knowledge gap|gap in(?: my)? (?:knowledge|content)|lack(?:ed|ing)?(?: of)? (?:the )?(?:knowledge|content)', 5),
-    r('(?:didnt|dont|did) (?:even )?(?:know|remember|recall)', 3), r('(?:forgot|forgotten|blanked|couldnt remember|couldnt recall)', 3),
+    r('(?:didnt|did) (?:even )?(?:know|remember|recall)', 3), r('dont (?:even )?(?:remember|recall)', 3), r('(?:forgot|forgotten|blanked|couldnt remember|couldnt recall)', 3),
     r('(?:never|havent|have never|hadnt) (?:really |even |fully |actually )?(?:learned|learnt|studied|heard|seen|covered|memorized|reviewed)', 4),
     r(`${NOT_GET}${G} (?:concept|content|topic|mechanism|material|science|term|definition|theory)`, 4),
     r('(?:not familiar|unfamiliar|no idea what [a-z0-9]+(?: [a-z0-9]+)? (?:is|was|means|does|did))', 3),
-    r(`(?:mixed up|confused)(?! by)(?!(?: [a-z0-9]+){0,3} between [a-e] )${G} (?:with|and)`, 3), r('(?:need|have|needed) to (?:review|study|memorize|relearn|learn|brush up)', 2),
+    r(`(?:mixed up|confused)(?! by)(?!(?: [a-z0-9]+){0,3} between [a-e] )(?: [a-z0-9]+){1,5} (?:with|and)`, 3), r('(?:need|have|needed) to (?:review|study|memorize|relearn|learn|brush up)', 2),
     r('(?:weak on|shaky on|rusty on|dont have .* down)', 3), r('content', 2),
   ],
   equation_math: [
@@ -91,21 +100,29 @@ const RULES = {
     r('(?:wrong|forgot to convert|didnt convert|forgot the) (?:units?|conversion)', 4), r('forgot to (?:convert|square|divide|multiply|take the (?:log|root))', 4),
     r('(?:didnt know|dont know|couldnt figure out|couldnt remember|forgot) how to (?:calculate|solve|set (?:it |this )?up|do the math|compute|derive)', 5),
     r('(?:couldnt|cant|didnt) (?:calculate|solve|compute|set up)', 3), r('(?:plugged|plug)(?: it)? in(?: [a-z0-9]+){0,2} wrong|plugged in the wrong', 5),
-    r('order of magnitude|dimensional analysis|miscalculat[a-z]*', 4), r('(?:equation|formula|math|maths|calculation|calculations)', 2),
+    r('order of magnitude|dimensional analysis|miscalculat[a-z]*|off by a factor|off by factor', 4),
+    r(`(?:calculated|computed|got) (?:a |like |about )?${NUM}(?: [a-z0-9]+){0,4} (?:but|instead)`, 5),
+    r('used (?:the )?(?:pv nrt|(?:[a-z0-9]+ ){0,3}(?:equation|formula|law))(?: [a-z0-9]+){0,2} but', 5),
+    r('plugged(?: (?:it|the|my))?(?: (?:numbers|values))? in(?: [a-z0-9]+){0,2} wrong', 5), r('which (?:equation|formula)', 4),
+    r('(?:did|got|had) the (?:math|calculations?) wrong', 5), r('units?', 2), r('(?:equation|formula|math|maths|calculation|calculations)', 2),
   ],
   passage_comprehension: [
     r('passage (?:comprehension|reading)', 5), r(`${READ_BADLY}${G} ${PASSAGE}`, 4), r(`${NOT_GET}${G} what the ${PASSAGE}`, 5),
     r(`${PASSAGE}(?: [a-z0-9]+){0,2} (?:was|is) (?:so |really |very )?(?:confusing|hard|dense|difficult|tough|long)`, 3),
     r(`${PASSAGE} (?:said|says|stated|states|mentioned|mentions|showed|shows)`, 3), r(`${NOT_GET}${G} ${PASSAGE}`, 4), r(`(?:looked at|read|used) the wrong ${PASSAGE}`, 4),
     r('(?:it was|answer was|was right) (?:there )?in the (?:passage|paragraph|figure|graph|table)', 4),
+    r(`(?:didnt|never) (?:look(?:ed)? at|check(?:ed)?)(?: the)? ${VISUAL}`, 4), r('compared(?: the)? wrong', 5),
+    r(`thought (?:the )?(?:${VISUAL}|passage|paragraph|author|study|data)`, 4), r('(?:passage|author) (?:seemed|seems) to', 3), r('experiment', 2),
     r('main idea|authors? (?:argument|point|tone|opinion|view|claim)', 3), r('in the passage', 2),
   ],
   question_comprehension: [
     r('(?:question|q) (?:comprehension|comprehensive)', 5),
     r(`${NOT_GET} what (?:it|the ${ASK}|they|this|that)(?: [a-z0-9]+){0,2} (?:ask|asked|asking|wanted|meant|mean|wants)`, 5),
     r(`${NOT_GET} what (?:was|is) (?:being )?asked`, 5), r(`${READ_BADLY}(?: [a-z0-9]+){0,2} ${ASK}`, 4), r(`${NOT_GET}(?: [a-z0-9]+){0,2} ${ASK}`, 4),
-    r('answered (?:a|the) (?:different|wrong) question', 5), r(`${READ_BADLY} what (?:it|the ${ASK}|they)(?: [a-z0-9]+){0,2} (?:ask|asked|asking|wanted)`, 5), r(`${ASK} (?:was|is) (?:so |really |very )?(?:confusing|worded|unclear|weird)`, 3),
-    r('confused (?:by|about)(?: [a-z0-9]+){0,2} (?:wording|question|stem)', 4), r('what (?:it|the question) (?:was|is) (?:really |actually )?asking', 3),
+    r('answered (?:a|the) (?:different|wrong) question', 5),
+    r('thought (?:it|the (?:question|stem|q)) (?:was asking|was looking for|wanted|asked)', 5), r('double negative', 5),
+    r('wording (?:threw|tripped|confused|got|fooled)', 4), r('(?:stem|question) wording', 3), r('not except', 4), r('which (?:one )?is not', 3), r(`${READ_BADLY} what (?:it|the ${ASK}|they)(?: [a-z0-9]+){0,2} (?:ask|asked|asking|wanted)`, 5), r(`${ASK} (?:was|is) (?:so |really |very )?(?:confusing|worded|unclear|weird)`, 3),
+    r('confused (?:by|about)(?: [a-z0-9]+){0,2} (?:wording|question|stem)', 4), r('what (?:it|the question) (?:was|is) (?:really |actually )?asking', 4),
     r(`(?:missed|didnt see|didnt notice|overlooked|skipped over|ignored)(?: the)?(?: word)? (?:not|except|least)`, 5),
     r(`(?:didnt see|didnt notice|didnt read|forgot to read|missed|overlooked)${G} (?:except|least)`, 5),
   ],
@@ -115,7 +132,8 @@ const RULES = {
     r('over ?(?:thought|think|thinking|analyzed|analysed|complicated)', 4), r('assum(?:e|ed|ing|ption)', 3), r('jumped to(?: a| the)? conclusions?', 4),
     r('(?:wrong|bad) (?:inference|conclusion|assumption)|inferred|extrapolat[a-z]*', 4), r('second guess(?:ed|ing)?|changed my answer', 3),
     r('(?:sounded|seemed|looked) (?:right|good|logical|correct|true|reasonable)', 3), r('(?:narrowed|down|stuck) (?:it )?(?:down )?(?:to|between) (?:two|2)', 2),
-    r('eliminated the (?:right|correct)', 4), r('(?:cause and effect|correlation|causation|backwards)', 3), r('(?:couldnt|didnt|cant) (?:connect|apply|reason|link)', 3),
+    r('eliminated(?: [a-z0-9]+){0,2} (?:wrong|wrongly|right|correct)', 4), r('(?:my )?gut (?:feeling|instinct)|(?:my|with) gut', 3), r('guessed', 2),
+    r('(?:was|stuck|torn|down to|debating|guessed|confused) (?:it )?between (?:[a-z0-9]+) (?:and|or)', 3), r('(?:cause and effect|correlation|causation|backwards)', 3), r('(?:couldnt|didnt|cant) (?:connect|apply|reason|link)', 3),
     r('(?:confused|stuck|torn|went back and forth)(?: [a-z0-9]+){0,3} between [a-e] and [a-e]', 4), r('too extreme|out of scope', 3), r('logic|reasoning', 2),
   ],
 };
@@ -157,6 +175,8 @@ export function studentNotes(row) {
   return [
     { text: row.why_wrong, boost: 1 }, { text: parts.mine.join('\n'), boost: 0.4 }, { text: row.takeaway }, { text: row.mindset },
     { text: parts.next.join('\n') }, { text: parts.explained.join('\n'), firstPerson: true },
+    { text: row.time_note }, { text: row.strategy_note },
+    { text: row.corrected_understanding, boost: -0.5 }, { text: row.path_to_correct, boost: -0.5 },
   ].filter(n => n.text && String(n.text).trim());
 }
 
@@ -167,20 +187,26 @@ export function categoryFromLabel(label) {
   const id = canonCategory(t.replace(/ /g, '_'));
   if (id) return id;
   const exact = { content: 'content_gap', logic: 'logic_reasoning', reasoning: 'logic_reasoning', equation: 'equation_math', math: 'equation_math', time: 'timing',
-    careless: 'carelessness', 'silly error': 'carelessness', 'careless silly error': 'carelessness', misread: 'question_comprehension', guess: 'content_gap' }[t];
+    careless: 'carelessness', 'silly error': 'carelessness', 'careless silly error': 'carelessness', misread: 'question_comprehension', guess: 'content_gap',
+    'passage comp': 'passage_comprehension', passage: 'passage_comprehension', comprehension: 'passage_comprehension',
+    'q comp': 'question_comprehension', 'question comp': 'question_comprehension', silly: 'carelessness' }[t];
   return exact || classifyNote(t);
 }
 
 // ---------- stored misses ----------
-/** Sets one miss's type from the student's words. A type the student picked (category_source other than 'auto' with a row) is never touched.
+/** With nothing readable in the note, this long on one question is itself the reason. */
+export const SLOW_SECONDS = 150;
+
+/** Sets one miss's type from the student's words (or, failing that, from the recorded time). A type the student picked (category_source other than 'auto' with a row) is never touched.
  *  Keeps updated_at, so this derived value never wins a sync merge over an edit made on another device. Returns true when it changed. */
 export function autoClassify(db, missedId) {
-  const m = db.prepare(`SELECT m.id, m.category_source, m.why_wrong, m.takeaway, m.mindset, m.updated_at, a.reasoning, a.correct
+  const m = db.prepare(`SELECT m.id, m.category_source, m.why_wrong, m.takeaway, m.mindset, m.time_note, m.strategy_note, m.corrected_understanding,
+    m.path_to_correct, m.updated_at, a.reasoning, a.seconds, a.correct
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id WHERE m.id=?`).get(missedId);
   if (!m || m.correct || m.category_source === 'user') return false;
   const have = db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(m.id).map(x => x.category);
   if (have.length && m.category_source !== 'auto') return false; // saved before sources were recorded: the student's pick
-  const cat = classifyNote(studentNotes(m));
+  const cat = classifyNote(studentNotes(m)) || (m.seconds >= SLOW_SECONDS ? 'timing' : null);
   if (cat ? have.length === 1 && have[0] === cat : !have.length) return false;
   db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(m.id);
   if (cat) db.prepare('INSERT INTO error_classification VALUES (?,?)').run(m.id, cat);
@@ -189,7 +215,7 @@ export function autoClassify(db, missedId) {
   put.run(cat ? 'auto' : null, m.updated_at, m.id); // the first write may have re-stamped it; this one restores the old time
   return true;
 }
-/** Backfill and keep-current for every miss with words on it. Safe to run any number of times. */
+/** Backfill and keep-current for every miss with words or a time on it. Safe to run any number of times. */
 export function reclassifyMisses(db) {
   const ids = db.prepare(`SELECT m.id FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
     WHERE a.correct=0 AND coalesce(m.category_source,'')!='user'`).all();

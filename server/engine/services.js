@@ -332,7 +332,8 @@ export function reviewMissed(db, id, b) {
       if ([...picked].sort().join() !== [...have].sort().join()) {
         db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(id);
         for (const c of picked) db.prepare('INSERT INTO error_classification VALUES (?,?)').run(id, c);
-        db.prepare("UPDATE missed_review SET category_source='user' WHERE id=?").run(id);
+        // clearing every type is not a pick: the note may type the miss again
+        db.prepare('UPDATE missed_review SET category_source=? WHERE id=?').run(picked.length ? 'user' : 'auto', id);
       }
     }
     const a = db.prepare('SELECT correct, confidence FROM question_attempt WHERE id=?').get(m.attempt_id);
