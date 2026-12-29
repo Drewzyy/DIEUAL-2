@@ -21,6 +21,9 @@ const DEFAULT_MOODS = [
   { min: 1, text: 'Today: complete.', water: 100 },
 ];
 
+export const EXAM_DAY_TEXT = 'Exam day. No study tasks needed. Good luck.';
+const EMPTY_DAY_TEXT = 'Nothing on the list for this day.';
+
 export const itemUid = (date, idx, label) => crypto.createHash('sha1').update(`${date}|${idx}|${label}`).digest('hex').slice(0, 32);
 const legacyKey = (label, idx) => label ? `${label.replace(/\s+/g, '_')}__${idx}` : null; // original page's itemKey()
 
@@ -48,6 +51,7 @@ export function loadPlan(db, plan) {
     // carry every existing item's state forward; brand-new items get epoch so an import never outranks a real check/uncheck on another device
     const keep = new Map(db.prepare('SELECT uid, done_at, updated_at, actual, counted FROM plan_item').all().map(r => [r.uid, r]));
     db.exec('DELETE FROM plan_item; DELETE FROM plan_day;');
+    db.exec("DELETE FROM app_meta WHERE key GLOB 'restored:*'"); // nothing is deleted after an import, so no undo is pending
     const insD = db.prepare('INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,?)');
     const insI = db.prepare("INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,actual,counted) VALUES (?,?,?,?,?,?,?,coalesce(?, '1970-01-01T00:00:00.000Z'),?,?)");
     let items = 0;
@@ -120,9 +124,10 @@ export function importProgress(db, json) {
     ...(notes ? { strat_notes: notes } : {}) };
 }
 
+const deleted = () => Object.assign(new Error('this item was deleted'), { status: 409 });
 export function setItemDone(db, id, done) {
   // a deleted item must not earn XP again (undoing the delete would then count it twice)
-  if (db.prepare("SELECT 1 FROM plan_item WHERE id=? AND status='dropped'").get(id)) throw Object.assign(new Error('this item was deleted'), { status: 409 });
+  if (db.prepare("SELECT 1 FROM plan_item WHERE id=? AND status='dropped'").get(id)) throw deleted();
   const r = db.prepare("UPDATE plan_item SET done_at = CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(done ? 1 : 0, id);
   if (!r.changes) return null;
   const ref = `plan:${db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid}`;
@@ -141,11 +146,12 @@ export function setPlanActual(db, id, value) {
   return tx(db, () => {
     const it = db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
     if (!it) return null;
+    if (it.status === 'dropped') throw deleted();
     const questions = it.cat === 'uworld' || it.cat === 'blocks' || /\bqs?\b|questions?/i.test(it.label);
     const counted = countTowardQbank(db, questions ? it.label : null, it.counted, actual);
     db.prepare("UPDATE plan_item SET actual=?, counted=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(actual, counted, id);
     const planned = plannedCount(it.label);
-    if (planned && actual >= planned && !it.done_at && it.status !== 'dropped') setItemDone(db, id, true);
+    if (planned && actual >= planned && !it.done_at) setItemDone(db, id, true);
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
   });
 }
@@ -174,7 +180,12 @@ export function planToday(db, vaultDir, now = new Date()) {
   const total = todays.length + rollovers.length, done = todays.filter(i => i.done_at).length;
   const frac = total ? done / total : 0;
   const moods = readMoods(vaultDir) || DEFAULT_MOODS;
-  const mood = [...moods].reverse().find(m => frac >= m.min) || moods[0];
+  let mood = [...moods].reverse().find(m => frac >= m.min) || moods[0];
+  // a plan exists when there are dated plan days, not only items typed by hand on today
+  const imported = days.some(d => d.type) && items.some(i => i.cat !== 'life');
+  // never point at a first task that is not there, and on exam day without a plan do not ask for one
+  if (!imported && getProfile(db).exam_date === isoToday(now)) mood = { ...mood, text: EXAM_DAY_TEXT };
+  else if (!total) mood = { ...mood, text: EMPTY_DAY_TEXT };
   const phases = {};
   for (const d of days) {
     const key = d.phase || 'other', its = items.filter(i => i.date === d.date && i.cat !== 'life');
@@ -185,8 +196,6 @@ export function planToday(db, vaultDir, now = new Date()) {
   const cats = {};
   for (const i of items) { const c = cats[i.cat] ||= { cat: i.cat, total: 0, done: 0 }; c.total++; if (i.done_at) c.done++; }
   const remaining = items.filter(i => !i.done_at && i.cat !== 'life').length;
-  // a plan exists when there are dated plan days, not only items typed by hand on today
-  const imported = days.some(d => d.type) && items.some(i => i.cat !== 'life');
   return { imported, day, today: todays, rollovers, done, total, frac, mood: { ...mood, image: mood.image ? `/api/coach/${encodeURIComponent(mood.image)}` : null },
     phases: Object.values(phases).filter(p => p.total), categories: Object.values(cats), remaining, all_total: items.filter(i => i.cat !== 'life').length,
     is_real_today: day.date === isoToday(now), dropped_count: db.prepare("SELECT count(*) n FROM plan_item WHERE status='dropped'").get().n,

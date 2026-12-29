@@ -64,6 +64,8 @@ const PASSAGE = '(?:passage|paragraph|figure|graph|table|study|experiment|data|a
 const ASK = '(?:question|stem|prompt|wording|q)';
 const NUM = '[0-9]+(?:p[0-9]+)?';
 const VISUAL = '(?:figure|fig|table|graph|diagram)';
+const CHART = '(?:graph|graphs|figure|figures|fig|table|tables|axis|axes|diagram|chart|plot)';
+const COULDNT = '(?:couldnt|cant|could never|unable to|failed to|struggled to|had trouble|had a hard time|didnt know how to|dont know how to)(?: really| even| quite| properly)?(?: to)?';
 const r = (source, weight) => [new RegExp(`\\b(?:${source})`), weight];
 const RULES = {
   timing: [
@@ -108,7 +110,10 @@ const RULES = {
     r('(?:did|got|had) the (?:math|calculations?) wrong', 5), r('units?', 2), r('(?:equation|formula|math|maths|calculation|calculations)', 2),
   ],
   passage_comprehension: [
-    r('passage (?:comprehension|reading)', 5), r(`${READ_BADLY}${G} ${PASSAGE}`, 4), r(`${NOT_GET}${G} what the ${PASSAGE}`, 5),
+    r('passage (?:comprehension|reading)', 5),
+    r(`${COULDNT} (?:read|reading|interpret|interpreting|understand|understanding|follow|following|parse|parsing|decipher|deciphering|make sense of|making sense of)${G} ${CHART}`, 5),
+    r(`(?:struggled|trouble|hard time) with (?:the |that |this )?${CHART}`, 5),
+    r(`(?:misread|missread|misinterpreted|misunderstood|didnt (?:read|understand|get)) (?:the |that |this )?(?:[xy] )?(?:axis|axes|chart|plot|diagram)`, 4), r(`${READ_BADLY}${G} ${PASSAGE}`, 4), r(`${NOT_GET}${G} what the ${PASSAGE}`, 5),
     r(`${PASSAGE}(?: [a-z0-9]+){0,2} (?:was|is) (?:so |really |very )?(?:confusing|hard|dense|difficult|tough|long)`, 3),
     r(`${PASSAGE} (?:said|says|stated|states|mentioned|mentions|showed|shows)`, 3), r(`${NOT_GET}${G} ${PASSAGE}`, 4), r(`(?:looked at|read|used) the wrong ${PASSAGE}`, 4),
     r('(?:it was|answer was|was right) (?:there )?in the (?:passage|paragraph|figure|graph|table)', 4),

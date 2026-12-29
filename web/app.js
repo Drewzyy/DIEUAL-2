@@ -256,7 +256,7 @@ VIEWS.dashboard = async () => {
       h('div', { style: { gridColumn: 'span 3' } }, coachCard(plan))) : null,
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'coach' }, plan?.imported ? null : coach,
       h('div', { class: 'grow' }, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${PROFILE.coach_name || 'Coach'} · highest-value next step`),
-        h('div', { style: { fontSize: '16px', fontWeight: 600 } }, nextTask ? nextTask.title : dash.mission?.tasks.length ? 'All tasks done today. Log what you did and rest.' : 'Set your exam date and daily hours in Settings, then log some practice.'),
+        h('div', { style: { fontSize: '16px', fontWeight: 600 } }, nextTask ? nextTask.title : dash.mission?.tasks.length ? 'All tasks done today. Log what you did and rest.' : PROFILE.exam_date === localToday() ? 'Exam day. No study tasks needed. Good luck.' : 'Set your exam date and daily hours in Settings, then log some practice.'),
         nextTask ? h('div', { class: 'why' }, nextTask.reason) : null),
       h('button', { class: 'primary', onclick: () => go('missions') }, 'Open mission'))),
     h('div', { class: 'grid' },
@@ -367,7 +367,8 @@ function coachCard(plan, compact) {
   return h('div', { class: 'coach-dock' + (compact ? ' compact' : '') },
     h('div', { class: 'tank' }, h('div', { class: 'water-fill', style: { height: `${m?.water ?? 0}%` } }), img),
     h('div', { class: 'coach-name' }, PROFILE.coach_name || 'Coach'),
-    h('div', { class: 'coach-text' }, plan ? `${m.text} (${plan.done}/${plan.total} today)` : 'Import your plan in Settings to give me something to track.'),
+    h('div', { class: 'coach-text' }, plan ? (plan.total ? `${m.text} (${plan.done}/${plan.total} today)` : m.text)
+      : PROFILE.exam_date === localToday() ? 'Exam day. No study tasks needed. Good luck.' : 'Import your plan in Settings to give me something to track.'),
     plan ? h('div', { class: 'bar', style: { marginTop: '8px' } }, h('i', { style: { width: pct(plan.frac) } })) : null);
 }
 /** "Move to day": pick a date, then press Move (a date field fires change while the year is still being typed). */

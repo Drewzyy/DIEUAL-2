@@ -115,8 +115,9 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const tested = mastery.filter(m => m.n > 0);
     const attempts = db.prepare(`SELECT count(*) n, sum(correct) k, sum(date(attempted_at)>=date('now','-6 days')) week FROM question_attempt`).get();
     const studyMin = db.prepare(`SELECT coalesce(sum((julianday(ended_at)-julianday(started_at))*1440),0) m, sum(date(started_at)>=date('now','-6 days')) week FROM study_session WHERE ended_at IS NOT NULL`).get();
+    const daysLeft = p.exam_date ? Math.ceil(S.daysBetween(today(), p.exam_date)) : null;
     return {
-      profile: p, days_to_exam: p.exam_date ? Math.ceil(S.daysBetween(today(), p.exam_date)) : null,
+      profile: p, days_to_exam: daysLeft == null ? null : Math.max(0, daysLeft), exam_passed: daysLeft != null && daysLeft < 0,
       mission: getMission(db, today()), sections: S.sectionSummary(db), calibration: S.calibration(db),
       weak_topics: S.weakTopics(db),
       weakest: tested.filter(m => m.n >= 2).sort((a, b) => a.accuracy_smoothed - b.accuracy_smoothed).slice(0, 5),

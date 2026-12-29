@@ -255,6 +255,8 @@ export function deleteAttempt(db, id) {
 
 function updateConceptState(db, conceptId, grade, at) {
   const s = db.prepare('SELECT * FROM concept_state WHERE concept_id=?').get(conceptId);
+  // an attempt older than the last one applied (logged late) must not move the review date back: replay this concept in time order
+  if (s?.last_review && daysBetween(at, s.last_review) > 0) return rebuildConceptStates(db, conceptId);
   const elapsed = s?.last_review ? Math.max(0, daysBetween(s.last_review, at)) : 0;
   // same-day repeats barely change memory; FSRS handles small elapsed values via R≈1
   const n = nextState(s, grade, elapsed);
@@ -264,11 +266,11 @@ function updateConceptState(db, conceptId, grade, at) {
     .run(conceptId, n.stability, n.difficulty, at, due, grade === 1 ? 1 : 0);
 }
 
-/** Recompute every concept's memory state from all attempts in time order (needed after merging another device). */
-export function rebuildConceptStates(db) {
-  db.exec('DELETE FROM concept_state');
+/** Recompute memory state from all attempts in time order (after merging another device; one concept after a late entry). */
+export function rebuildConceptStates(db, only = null) {
+  db.prepare('DELETE FROM concept_state WHERE ?1 IS NULL OR concept_id=?1').run(only);
   const rows = db.prepare(`SELECT q.concept_id, a.correct, a.confidence, a.attempted_at FROM question_attempt a JOIN question_record q ON q.id=a.question_id
-    WHERE q.concept_id IS NOT NULL ORDER BY a.attempted_at`).all();
+    WHERE q.concept_id IS NOT NULL AND (?1 IS NULL OR q.concept_id=?1) ORDER BY julianday(a.attempted_at), a.id`).all(only);
   for (const r of rows) updateConceptState(db, r.concept_id, gradeFromAttempt(r.correct, r.confidence), r.attempted_at);
 }
 

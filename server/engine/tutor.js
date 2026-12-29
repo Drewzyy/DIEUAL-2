@@ -1,6 +1,6 @@
 // AI tutor: retrieval from the vault index + learner context, model routing, streaming.
 import { searchVault, readNote } from './vault.js';
-import { conceptMastery, errorPatterns, getProfile } from './services.js';
+import { conceptMastery, errorPatterns, getProfile, today } from './services.js';
 import { tx } from '../db.js';
 import { resourceLine } from './arsenal.js';
 import { TOOLS, TOOL_PROMPT, catalogText, parseAction, vet, runRead, propose, clip } from './tutor-tools.js';
@@ -82,7 +82,8 @@ export function buildContext(db, vaultDir, question, ctx = {}, { maxNotes = 4, n
   const weak = conceptMastery(db).filter(m => m.n >= 2).sort((a, b) => a.accuracy_smoothed - b.accuracy_smoothed).slice(0, 5)
     .map(m => `${m.name}: ${m.k}/${m.n}`);
   const pats = errorPatterns(db).byCategory.slice(0, 4).map(x => `${x.category} (${x.n})`);
-  const learner = [`Exam date: ${p.exam_date || 'unset'}; target ${p.target_score || 'unset'}`,
+  const examNote = !p.exam_date ? '' : p.exam_date < today() ? ' (already passed)' : p.exam_date === today() ? ' (today)' : '';
+  const learner = [`Exam date: ${p.exam_date || 'unset'}${examNote}; target ${p.target_score || 'unset'}`,
     weak.length ? `Weakest concepts by record: ${weak.join('; ')}` : 'Not enough attempt data for weaknesses yet',
     pats.length ? `Frequent error types: ${pats.join(', ')}` : '',
     (r => r ? `Your resources (recommend practice from these first): ${r}` : '')(resourceLine(db)),

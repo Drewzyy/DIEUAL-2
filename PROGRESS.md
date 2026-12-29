@@ -353,3 +353,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.77: Exam timer survives reload, focus timer persists, keyboard chips, safer old-id seeding, highlight normalizing
 - 0.15.78: undoing a plan item delete no longer double-awards XP, a second tab follows the timer, repeated focus blocks update, old own sync files are not double counted, clearer tracker report
 - 0.15.79: audit fixes: deleted items earn no XP, backups pruned by age, exam score checks, undo once, profile date and time zone checks, image names, session completed flag, XP cap on undo (npm test 485, e2e 64, extension 18)
+- 0.15.80: Deleted items refuse amounts, re-import clears undo marks, graph-reading notes type as passage comprehension, exam day and empty days get their own message, days to exam never negative, and a late-logged attempt no longer pulls a review date back. Tests, e2e and extension e2e pass.

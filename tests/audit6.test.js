@@ -21,7 +21,7 @@ test('a deleted item cannot be ticked or unticked, so delete then undo counts it
   setItemDone(db, it.id, true);
   removePlanItem(db, it.id);
   for (const done of [true, false]) assert.throws(() => setItemDone(db, it.id, done), e => e.status === 409);
-  setPlanActual(db, it.id, 5);
+  assert.throws(() => setPlanActual(db, it.id, 5), e => e.status === 409);
   assert.equal(xp(db), 0);
   addPlanItem(db, { date, label: it.label, from: it.id });
   assert.equal(xp(db), 3);

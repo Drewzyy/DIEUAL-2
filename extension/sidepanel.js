@@ -81,7 +81,7 @@ async function refreshToday() {
   try {
     const p = await api('/plan/today'); if (!p) return;
     $('today').hidden = false;
-    $('todaylabel').textContent = `Today · ${p.day.type.replace(/\s+—.*/, '')}`;
+    $('todaylabel').textContent = `Today · ${(p.day.type || 'Plan').replace(/\s+—.*/, '')}`;
     $('todaycount').textContent = `${p.done}/${p.total}`;
     $('todaybar').style.width = `${Math.round(p.frac * 100)}%`;
   } catch {}
