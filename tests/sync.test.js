@@ -6,8 +6,9 @@ import path from 'node:path';
 import { openDb } from '../server/db.js';
 import { seedCurriculum } from '../server/engine/curriculum.js';
 import * as S from '../server/engine/services.js';
-import { writeSyncFile, importSyncFiles, deviceInfo, SYNC_DIR } from '../server/engine/sync.js';
+import { writeSyncFile, importSyncFiles, mergeSnapshot, deviceInfo, SYNC_DIR } from '../server/engine/sync.js';
 import { indexVault } from '../server/engine/vault.js';
+import { addPlanItem, removePlanItem, editPlanItem } from '../server/engine/plan.js';
 
 const dev = () => { const db = openDb(':memory:'); seedCurriculum(db); return db; };
 const vault = () => fs.mkdtempSync(path.join(os.tmpdir(), 'syncvault-'));
@@ -118,4 +119,32 @@ test('cloud-drive conflict copies (e.g. "abc123 (1).md") never double-count and 
   importSyncFiles(mac, v, { force: true }); importSyncFiles(pc, v, { force: true });
   assert.equal(mac.prepare('SELECT count(*) n FROM question_attempt').get().n, 1);
   assert.equal(pc.prepare('SELECT count(*) n FROM question_attempt').get().n, 1);
+});
+
+test('plan removals, moves and renames reach the other device; an older file cannot undo them', () => {
+  const v = vault(), pc = dev(), laptop = dev();
+  const day = n => new Date(Date.parse(S.today() + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+  const ids = ['drop me', 'move me', 'rename me'].map(label => addPlanItem(pc, { date: day(1), label }).id);
+  const uids = ids.map(id => pc.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid);
+  const on = (db, i) => db.prepare('SELECT date,label,status,orig_date,status_note,updated_at FROM plan_item WHERE uid=?').get(uids[i]);
+  roundTrip(v, pc, laptop);
+  assert.equal(on(laptop, 0).status, 'active');
+  pc.prepare("UPDATE plan_item SET updated_at='2000-01-01T00:00:00.000Z'").run(); laptop.prepare("UPDATE plan_item SET updated_at='2000-01-01T00:00:00.000Z'").run();
+  removePlanItem(pc, ids[0]);
+  pc.prepare("INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,'','Study','other','')").run(day(5));
+  pc.prepare("UPDATE plan_item SET date=?, status='rescheduled', orig_date=date, updated_at='2001-01-01T00:00:00.000Z' WHERE id=?").run(day(5), ids[1]);
+  editPlanItem(pc, ids[2], { label: 'renamed' });
+  roundTrip(v, pc, laptop);
+  for (const i of [0, 1, 2]) assert.deepEqual(on(laptop, i), on(pc, i));
+  assert.equal(on(laptop, 0).status, 'dropped'); assert.equal(on(laptop, 1).date, day(5)); assert.equal(on(laptop, 2).label, 'renamed');
+
+  // an older version sends no status: its newer tick applies, the move stays
+  const old = { device: 'old', plan_items: [{ uid: uids[1], date: day(1), idx: 1, label: 'move me', done_at: '2030-01-01T00:00:00.000Z', updated_at: '2030-01-01T00:00:00.000Z' }] };
+  mergeSnapshot(laptop, old);
+  assert.equal(on(laptop, 1).date, day(5)); assert.equal(on(laptop, 1).status, 'rescheduled');
+
+  // a device that merged a removal before status was synced has the same time but still 'active': it converges now
+  laptop.prepare("UPDATE plan_item SET status='active' WHERE uid=?").run(uids[0]);
+  writeSyncFile(pc, v); importSyncFiles(laptop, v, { force: true });
+  assert.equal(on(laptop, 0).status, 'dropped');
 });

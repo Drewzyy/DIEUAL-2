@@ -6,7 +6,7 @@ import { resourceLine } from './arsenal.js';
 import { TOOLS, TOOL_PROMPT, catalogText, parseAction, vet, runRead, propose, clip } from './tutor-tools.js';
 import { MODELS, runClaude as defaultRunClaude, normalizeImages } from './claude.js';
 import { resolveConcept, pickMethod, recordMethodUse, METHOD_PROMPT } from './methods.js';
-import { isApp, styleOf, isPlanIntent, appSystem, planRules, planContext, standingFacts } from './tutor-app.js';
+import { isApp, styleOf, isPlanIntent, appSystem, planRules, planContext, standingFacts, looksLikeRefusal, REFUSAL_NUDGE } from './tutor-app.js';
 
 export { MODELS };
 
@@ -150,7 +150,7 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
   const actions = [];
   if (toolEnv) {
     // Tool loop: reads feed back to the model, writes become proposals the student confirms. Page text never gets stored.
-    let turnText = text, transcript = prompt, out = [], retried = false;
+    let turnText = text, transcript = prompt, out = [], retried = false, nudged = false;
     const followUp = async (note) => {
       transcript += note;
       onText?.('\n\n');
@@ -168,7 +168,16 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
         await followUp(`\n\n<tutor>${clean}</tutor>\n<tool_result tool="${name}">error: ${why}. Nothing changed. Send a corrected action block.</tool_result>`);
         return true;
       };
-      if (!call) { if (error && await failed('action', error, `(Tool request skipped: ${error}.)`)) continue; break; }
+      if (!call) {
+        if (error) { if (await failed('action', error, `(Tool request skipped: ${error}.)`)) continue; break; }
+        // A schedule request answered with a refusal: ask once more, and drop the refusal from the reply.
+        if (planIntent && !nudged && step < MAX_TOOL_STEPS - 1 && looksLikeRefusal(clean)) {
+          nudged = true; out.pop();
+          await followUp(`\n\n<tutor>${clean}</tutor>\n<tutor_note>${REFUSAL_NUDGE}</tutor_note>`);
+          continue;
+        }
+        break;
+      }
       let v, preview = null;
       try {
         v = vet(call, { teaching: !!plan });

@@ -40,7 +40,7 @@ export const planRules = () => PLAN_RULES;
 // ---- plan / command intent ----
 const MONTH_WORD = /\b(january|february|march|april|june|july|august|september|october|november|december)\b/;
 const DATE_WORD = /\b(today|tonight|tomorrow|yesterday|(mon|tues|wednes|thurs|fri|satur|sun)day|this week|next week|weekend|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* \d{1,2})\b/;
-const ITEM_WORD = /\b(anki|flashcards?|uworld|qpacks?|q-pack|cars|passages?|chapters?|ch ?\d+|full[- ]?lengths?|fl ?\d+|kaplan|khan|session|block|items?|tasks?|videos?|reading|review|plan|schedule|calendar|to-?do|list|everything|all of (it|them)|questions?|checklist|checkbox(es)?|a day|a week)\b/;
+const ITEM_WORD = /\b(anki|flashcards?|uworld|qpacks?|q-pack|cars|passages?|chapters?|ch ?\d+|full[- ]?lengths?|fl ?\d+|kaplan|khan|session|block|items?|tasks?|videos?|reading|review|plan|schedule|calendar|to-?do|list|everything|all of (it|them)|it all|questions?|checklist|checkbox(es)?|a day|a week)\b/;
 const COMMAND = /^\s*((hey|ok|okay|so|and|also|now|yes|yeah)\b[\s,]*)?(please |pls |just )*((can|could|will|would) (you|u|we|i) |i (want|need|would like)( you)? to |i('?m| am) (wanting|trying|looking) to |i wanna |i'd like (you )?to |let'?s )?(please |just )*(move|push|delete|remove|rename|swap|shift|skip|drop|add|put|cancel|change|replace|clear|mark|schedule|plan|redo|reset|wipe|erase|rebuild|optimi[sz]e|rebalance|log|track|record|check off|tick off|untick|uncheck|get rid of|start over)\b/;
 const NOUN = '((entire|whole|full|complete|current|new|old|study|daily|weekly|monthly) ){0,3}(plan|schedule|calendar|to-?do( list)?|checklist|tasks|checkboxes)\\b';
 const PLAN_PHRASES = [
@@ -49,7 +49,20 @@ const PLAN_PHRASES = [
   new RegExp(`\\b(make|build|create|change|edit|update|fix|redo|rework|adjust|rearrange|reorganize|replace|reset|wipe|clear|erase|delete|remove|rebuild|optimi[sz]e|rebalance) (me )?((all|a|the|my|this|that|these|those) (of )?)*${NOUN}`),
   /\bplan (out )?(my|the) (day|week|month)\b/,
   /\b(to|on|from|off) (my |the )(plan|schedule|calendar|list)\b/,
+  /\b(i (want|need)|give me|can i (get|have)|make me) a (new|different|better|lighter) ((study|daily|weekly) )?(plan|schedule)\b/,
+  /(\bnot|n't) (let(ting)?|allow(ing)?) me (to )?(change|delete|remove|edit|redo|move|optimi[sz]e)\b/,
+  /\b(lighten|lighter)\b.{0,30}\b(today|tomorrow|this week|next week|weekends?)\b|\b(today|tomorrow|this week|next week|weekends?)\b.{0,30}\b(lighten|lighter)\b/,
+  /\bmake (today|tomorrow|this week|next week|(my )?weekends?) (easier|harder|shorter|longer)\b/,
+  /\b(today|tomorrow|this week|next week|(mon|tues|wednes|thurs|fri|satur|sun)day) is (way |just )?too (much|heavy|long|packed|full)\b/,
+  /(^\s*|\b(want|need|give me|with) )(less|fewer|more) (anki|uworld|cars|qpacks?)\b|\b(less|fewer|more)( \w+)? on (week(end|day)s|(mon|tues|wednes|thurs|fri|satur|sun)days?)\b/,
+  /\bi (only )?(have|got|can (do|study)) (only |about )?\d+(\.\d+)? ?(hours?|hrs?|minutes?|mins?) (a|per|each) (day|week)\b/,
 ];
+// Said on their own ("start over", "im so behind"): anchored, so "how does the cell start over" is not one.
+const RESTART = /^\s*((ok|okay|so|hey|can we|could we|can you|let'?s|i (want|need) to)[\s,]+)*(start (over|fresh|again|from scratch))\b/;
+const BEHIND = /\bi('?m| am)? ((so|really|very|way|super|getting|falling|fallen) )*behind\b|\bhelp me catch up\b/;
+// "studied bio for 2 hours", "done with anki": work reports without the DID verbs or counts above.
+const TIMED = /(^\s*|\bi(('ve| have))? ((just|only|already|also) )*)(studied|spent|did)\b.{0,40}\b\d+(\.\d+)? ?(hours?|hrs?|minutes?|mins?)\b/;
+const FINISHED = /^\s*((ok|okay|so|and|also)[\s,]+)*(i('?m| am) )?(just )?(done with|finished|completed) (all )?((my|the) )?(anki|uworld|qpacks?|cars|reading|reviews?|flashcards?|tasks)\b/;
 // "I did 3 passages and 150 Anki reviews": a report of work to record.
 const DID = /\bi(('ve| have))? ((just|only|already|also) )*(did|done|finished|completed|reviewed|got through|knocked out)\b/;
 const WORK = /\b\d+ (\w+[ -]){0,2}(passages?|questions?|qs|reviews?|cards?|chapters?|sets?|blocks?|minutes?|mins?|hours?)\b|\b(my|the|all( my)?) (anki|uworld|qpacks?|cars|reading|chapter|reviews?|flashcards?|tasks)\b/;
@@ -62,7 +75,8 @@ function directIntent(text) {
   if (PLAN_PHRASES.some(re => re.test(q))) return true;
   // Each sentence or clause on its own: "today is too much, move uworld to Friday".
   if (q.split(/[.!?;,:\n]+/).some(c => COMMAND.test(c) && (DATE_WORD.test(c) || ITEM_WORD.test(c) || MONTH_WORD.test(c)))) return true;
-  if (DID.test(q) && WORK.test(q) && !STUDY_QUESTION.test(q)) return true;
+  if (!STUDY_QUESTION.test(q) && ((DID.test(q) && WORK.test(q)) || TIMED.test(q) || FINISHED.test(q) || BEHIND.test(q))) return true;
+  if (RESTART.test(q) && !STUDY_QUESTION.test(q)) return true;
   if (AWAY.test(q) && DATE_WORD.test(q)) return true;
   return /\bwhat('?s| is| do i have| am i doing)\b.{0,30}\b(today|tonight|tomorrow|this week|next week|(mon|tues|wednes|thurs|fri|satur|sun)day)\b/.test(q);
 }
@@ -78,6 +92,11 @@ export function isPlanIntent(question, history = []) {
   if (DATE_WORD.test(q) || /^(yes|yeah|yep|sure|do it|go ahead|no,|actually|instead|also|and |make (it|that))/.test(q)) return true;
   return h.slice(at + 1).at(-1)?.content.trimEnd().endsWith('?') ?? false;
 }
+
+// A reply that says it won't or can't, in the first person. The app can do these things, so such a reply gets one retry.
+const REFUSAL = /\b(i (can('?t|not)|won'?t|(am|'m) (unable|not able)|am not able|don'?t have (the )?(ability|access|permission)|do not have (the )?(ability|access|permission))|i'?m (unable|not able)|(not|n't) (possible|something i can)|you('ll| will)? (need to|have to) (do|change|delete|edit) (it|that|this) (yourself|manually))\b/i;
+export const looksLikeRefusal = text => REFUSAL.test(String(text || '').replace(/’/g, "'"));
+export const REFUSAL_NUDGE = 'You can do this: the schedule tools are available (delete_items, clear_schedule, redo_schedule, optimize_schedule, log_work, edit_plan). Do not refuse. Send the action block for the student\'s request now, or ask one short question if it is unclear which item or date they mean. Only if it is Anki card scheduling, vault notes or settings, say so in one sentence.';
 
 // ---- context ----
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

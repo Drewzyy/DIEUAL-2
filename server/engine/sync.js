@@ -3,7 +3,7 @@
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
 // Merge rules: attempts, sessions, XP, generated questions are immutable (union). Profile, resources, missed reviews,
-// timed question reviews, exams: newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
+// timed question reviews, exams, plan items (ticks, moves, renames, removals): newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,7 +54,7 @@ export function exportSnapshot(db) {
       k.answer,k.explanation,k.distractor_notes FROM generated_question g LEFT JOIN generated_answer_key k ON k.question_id=g.id`),
     tombstones: all('SELECT * FROM sync_tombstone'),
     plan_days: all('SELECT * FROM plan_day'),
-    plan_items: all('SELECT uid,date,idx,label,cat,source_key,done_at,updated_at FROM plan_item'),
+    plan_items: all('SELECT uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note FROM plan_item'),
     gcal_events: all('SELECT key,event_id,calendar_id,date,hash,deleted,updated_at FROM gcal_event'),
     gcal_locks: all('SELECT day,device,at FROM gcal_lock'),
     // which Discord messages were already posted (key + who/when), so only one device posts each. No webhook URL, ever.
@@ -203,9 +203,22 @@ export function mergeSnapshot(db, s) {
     }
     for (const d of s.plan_days || []) c.added += db.prepare('INSERT OR IGNORE INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,?)').run(d.date, d.dow, d.type, d.phase, d.note).changes;
     for (const it of s.plan_items || []) {
-      const l = db.prepare('SELECT updated_at, done_at FROM plan_item WHERE uid=?').get(it.uid);
-      if (!l) { if (db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(it.date)) { db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at) VALUES (?,?,?,?,?,?,?,?)').run(it.uid, it.date, it.idx, it.label, it.cat, it.source_key, it.done_at, it.updated_at); c.added++; } }
-      else if (newer(it.updated_at, l.updated_at) || (iso(it.updated_at) === iso(l.updated_at) && it.done_at && !l.done_at)) { db.prepare('UPDATE plan_item SET done_at=?, updated_at=? WHERE uid=?').run(it.done_at, it.updated_at, it.uid); c.updated++; }
+      // A file from an older version has no status: only its ticks apply, so it can't undo a move or removal made here.
+      const full = it.status != null;
+      const l = db.prepare('SELECT updated_at, done_at, status FROM plan_item WHERE uid=?').get(it.uid);
+      if (!l) {
+        if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(it.date)) continue;
+        db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .run(it.uid, it.date, it.idx, it.label, it.cat, it.source_key, it.done_at, it.updated_at, it.status ?? 'active', it.orig_date ?? null, it.status_note ?? null);
+        c.added++; continue;
+      }
+      // On equal times a tick, or a removal/move an older version merged without its status, still wins.
+      const tie = iso(it.updated_at) === iso(l.updated_at) && ((it.done_at && !l.done_at) || (full && it.status !== 'active' && l.status === 'active'));
+      if (!newer(it.updated_at, l.updated_at) && !tie) continue;
+      if (full) db.prepare('UPDATE plan_item SET date=?, idx=?, label=?, cat=?, status=?, orig_date=?, status_note=?, done_at=?, updated_at=? WHERE uid=?')
+        .run(it.date, it.idx, it.label, it.cat, it.status, it.orig_date ?? null, it.status_note ?? null, it.done_at, it.updated_at, it.uid);
+      else db.prepare('UPDATE plan_item SET done_at=?, updated_at=? WHERE uid=?').run(it.done_at, it.updated_at, it.uid);
+      c.updated++;
     }
     // Google Calendar mapping: newest row wins per key (a delete is a row with deleted=1); locks: newest per day
     for (const g of s.gcal_events || []) {

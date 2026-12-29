@@ -343,3 +343,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.67: Extension e2e suite green again (stale asserts updated); clear message when confidence is not picked
 - 0.15.68: AAMC CARS Question Bank counts as QPack; Today shows this week's top error types
 - 0.15.69: Tutor can delete, clear, redo, optimize and log your schedule; extension update banner has an Open folder button
+- 0.15.70: Tutor understands many more schedule requests and retries instead of refusing; schedule deletions and moves sync

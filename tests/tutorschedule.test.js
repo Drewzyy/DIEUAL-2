@@ -160,3 +160,38 @@ test('HTTP Apply runs the new tools and deleted items leave Today', async () => 
     assert.deepEqual(await today(), ['Logged: QPack passages: 1']);
   } finally { app.server.closeAllConnections(); app.server.close(); app.db.close?.(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('many ways of asking to change or log the schedule route to the plan path', () => {
+  for (const q of ['change my schedule', 'remove everything on friday', 'get rid of CARS tasks', 'move all anki to mornings', 'start over', 'rebuild my plan',
+    'I want to redo my study plan', 'can you reschedule next week', "delete today's tasks", 'I finished 40 uworld questions', 'mark anki done', 'i studied 2 hours of bio',
+    'make it lighter this week', "I'm behind, fix my plan", "I'm wanting to change my schedule", 'can we start over', 'lets start fresh', 'im so behind, help me catch up',
+    'make today easier', 'this week is too much', 'lighten tomorrow', 'I spent 45 minutes on CARS', 'studied biochem for 3 hours', 'done with anki', 'finished my cars passages',
+    'delete it all', 'I want a new schedule', "it's not letting me delete stuff", 'i need less on weekends', 'less anki please', 'I only have 2 hours a day now', 'push everything back a week'])
+    assert.ok(isPlanIntent(q), q);
+});
+
+test('content questions stay out of the plan path', () => {
+  for (const q of ['explain the krebs cycle', 'what is a variable ratio schedule?', 'explain schedules of reinforcement', 'how does the cell start over after mitosis?',
+    "I'm behind on understanding acids, can you explain buffers", 'how do I get rid of a phosphate group?', 'do more anki cards help memory?', 'less oxygen means what for glycolysis?',
+    'how many hours does the liver store glycogen?', 'I studied this but still do not get why pKa matters', 'start over and explain it again', "what is Le Chatelier's principle"])
+    assert.ok(!isPlanIntent(q), q);
+});
+
+test('a refusal to a schedule request is retried once with a nudge to use the tools', async () => {
+  const db = fresh(); add(db, 0, 'CARS passages: 3');
+  const rc = fake(["I’m unable to change your schedule.", act('clear_schedule', { all: true })]);
+  const r = await ask(db, rc, 'delete my whole schedule');
+  assert.equal(rc.seen.length, 2);
+  assert.match(rc.seen[1].prompt, /Do not refuse/);
+  assert.equal(r.actions[0].tool, 'clear_schedule');
+  assert.doesNotMatch(r.text, /unable/);
+
+  const twice = fake(['I can\'t do that.']); // still refusing: one retry only, and the reply is shown
+  const r2 = await ask(db, twice, 'change my schedule');
+  assert.equal(twice.seen.length, 2); assert.match(r2.text, /can't/); assert.equal(r2.actions.length, 0);
+
+  const question = fake(['Which Friday do you mean?']); // a clarifying question is not a refusal
+  await ask(db, question, 'remove everything on friday'); assert.equal(question.seen.length, 1);
+  const lesson = fake(["I can't be sure without the figure."]); // not a schedule request
+  await ask(db, lesson, 'explain the krebs cycle'); assert.equal(lesson.seen.length, 1);
+});
