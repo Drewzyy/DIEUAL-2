@@ -757,6 +757,21 @@ try {
     await page.unroute('**/api/tutor'); await page.unroute('**/api/tutor/action/*/confirm');
   });
 
+  await step('tutor: delete card shows what will go, and a deleted item leaves the Calendar', async () => {
+    const date = (await papi('GET', '/plan/today')).day.date;
+    const item = await papi('POST', '/plan/item', { date, label: 'Delete me from calendar' });
+    await page.goto(base + '/#calendar'); await page.keyboard.press('Escape'); await page.click(`.cal-cell[data-date="${date}"]`);
+    await page.waitForSelector('[data-testid=cal-day] :text("Delete me from calendar")');
+    await page.route('**/api/tutor', route => route.fulfill({ contentType: 'text/event-stream', body: `event: action\ndata: ${JSON.stringify({ id: '0123456789abcdef', tool: 'delete_items', kind: 'write', label: 'Delete from your schedule', args: { ids: [item.id] }, preview: { summary: 'Removed 1 plan item and 0 daily tasks.', lines: ['Remove: Delete me from calendar'] } })}\n\nevent: done\ndata: {"model":"stub"}\n\n` }));
+    await page.route('**/api/tutor/action/*/confirm', async route => { await papi('DELETE', `/plan/item/${item.id}`); await route.fulfill({ json: { tool: 'delete_items', result: { message: 'Removed 1 plan item and 0 daily tasks.' } } }); });
+    await page.click('#tutorFab'); await page.fill('#tq', 'delete that item'); await page.press('#tq', 'Enter');
+    await page.waitForSelector('.action-card .preview li:text-is("Remove: Delete me from calendar")');
+    await page.locator('.action-card button:text-is("Apply")').last().click();
+    await page.waitForSelector('.action-card:has-text("Removed 1 plan item and 0 daily tasks.")');
+    await page.waitForFunction(() => !document.querySelector('[data-testid=cal-day]').textContent.includes('Delete me from calendar'));
+    await page.unroute('**/api/tutor'); await page.unroute('**/api/tutor/action/*/confirm');
+  });
+
   await step('mobile layout has no horizontal scroll', async () => {
     const m = await browser.newPage({ viewport: { width: 390, height: 844 } });
     await m.goto(base + '/#dashboard'); await m.waitForSelector('text=Latest full-length');

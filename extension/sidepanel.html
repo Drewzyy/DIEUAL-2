@@ -8,7 +8,8 @@
   </header>
 
   <div id="extupdate" class="extupdate" hidden>
-    <b>New extension version available.</b> The app keeps the latest extension in <code id="extupdatepath"></code>. In <code>chrome://extensions</code>, remove this one and use <b>Load unpacked</b> on that folder once; after that it updates by itself.
+    <b>Chrome is running an old copy of this extension.</b> It can't update itself because Chrome loaded it from a different folder than the one the app keeps current: <code id="extupdatepath"></code>. Fix it once: click <b>Open folder</b>, then in <code>chrome://extensions</code> remove this extension and use <b>Load unpacked</b> on that folder. After that it updates by itself.
+    <div><button id="extupdateopen" type="button">Open folder</button></div>
   </div>
 
   <!-- not connected -->

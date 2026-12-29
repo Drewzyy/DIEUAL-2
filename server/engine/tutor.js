@@ -150,26 +150,40 @@ export async function askTutor({ db, vaultDir, question, ctx = {}, history = [],
   const actions = [];
   if (toolEnv) {
     // Tool loop: reads feed back to the model, writes become proposals the student confirms. Page text never gets stored.
-    let turnText = text, transcript = prompt, out = [];
+    let turnText = text, transcript = prompt, out = [], retried = false;
+    const followUp = async (note) => {
+      transcript += note;
+      onText?.('\n\n');
+      const r2 = await runClaude({ model: planIntent ? MODELS.deep : MODELS.fast, system, prompt: transcript, onText, signal, ...(images.length ? { images } : {}) });
+      turnText = r2.text;
+      usage = { input_tokens: (usage.input_tokens || 0) + (r2.usage?.input_tokens || 0), output_tokens: (usage.output_tokens || 0) + (r2.usage?.output_tokens || 0) };
+    };
     for (let step = 0; ; step++) {
       const { text: clean, call, error } = parseAction(turnText);
       out.push(clean);
-      if (!call) { if (error) out.push(`(Tool request skipped: ${error}.)`); break; }
-      let v;
-      try { v = vet(call, { teaching: !!plan }); } catch (e) { out.push(`(Can't do that: ${e.message}.)`); onText?.(`\n\n(Can't do that: ${e.message}.)`); break; }
+      // A broken or invalid request goes back to the model once, so a fixable slip does not read as a refusal.
+      const failed = async (name, why, shown) => {
+        if (retried || step >= MAX_TOOL_STEPS - 1) { out.push(shown); onText?.(`\n\n${shown}`); return false; }
+        retried = true;
+        await followUp(`\n\n<tutor>${clean}</tutor>\n<tool_result tool="${name}">error: ${why}. Nothing changed. Send a corrected action block.</tool_result>`);
+        return true;
+      };
+      if (!call) { if (error && await failed('action', error, `(Tool request skipped: ${error}.)`)) continue; break; }
+      let v, preview = null;
+      try {
+        v = vet(call, { teaching: !!plan });
+        if (v.kind === 'write' && TOOLS[v.tool].preview) preview = TOOLS[v.tool].preview(toolEnv, v.args);
+      } catch (e) { if (await failed(call.tool, e.message, `(Can't do that: ${e.message}.)`)) continue; break; }
       if (v.kind !== 'read') {
-        const a = { id: v.kind === 'client' ? null : propose(v.tool, v.args), tool: v.tool, args: v.args, kind: v.kind, label: TOOLS[v.tool].desc.split('. args')[0] };
+        const t = TOOLS[v.tool];
+        const a = { id: v.kind === 'client' ? null : propose(v.tool, v.args), tool: v.tool, args: v.args, kind: v.kind, label: t.title || t.desc.split('. args')[0], ...(preview ? { preview } : {}) };
         actions.push(a); onAction?.(a); break;
       }
       if (step >= MAX_TOOL_STEPS - 1) { out.push('(Stopped after several lookups.)'); break; }
       // The app must see every plan item id: a cut-off list makes edits miss.
       const max = app && PLAN_READS.has(v.tool) ? 40000 : TOOLS[v.tool].clip;
       let res; try { res = clip(await runRead(toolEnv, v.tool, v.args), max); } catch (e) { res = `error: ${e.message}`; }
-      transcript += `\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`;
-      onText?.('\n\n');
-      const r2 = await runClaude({ model: planIntent ? MODELS.deep : MODELS.fast, system, prompt: transcript, onText, signal, ...(images.length ? { images } : {}) });
-      turnText = r2.text;
-      usage = { input_tokens: (usage.input_tokens || 0) + (r2.usage?.input_tokens || 0), output_tokens: (usage.output_tokens || 0) + (r2.usage?.output_tokens || 0) };
+      await followUp(`\n\n<tutor>${clean}</tutor>\n<tool_result tool="${v.tool}">${res}</tool_result>\nContinue your answer to the student.`);
     }
     text = out.filter(Boolean).join('\n\n');
   }

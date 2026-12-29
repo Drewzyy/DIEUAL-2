@@ -43,6 +43,7 @@ async function maybeSelfUpdate(info) {
   // already reloaded once and still older: Chrome is loading this extension from a different folder
   banner.hidden = false;
   $('extupdatepath').textContent = info.extension_dir || 'the MCAT Ascend Data\\extension folder';
+  $('extupdateopen').onclick = () => api('/ext/open-folder', { method: 'POST' }).catch(e => toast('Could not open the folder: ' + e.message, 'bad'));
   return false;
 }
 
@@ -431,7 +432,10 @@ function actionCard(a) {
     } catch (e) { ok.disabled = no.disabled = false; toast(e.message, 'bad'); }
   };
   no.onclick = () => card.remove();
-  card.append(label, ok, no); return card;
+  card.append(label);
+  // What the change will remove, add or move, so nothing is applied blind.
+  if (a.preview) for (const t of [a.preview.summary, ...(a.preview.lines || [])]) { const d = document.createElement('div'); d.textContent = t; card.append(d); }
+  card.append(ok, no); return card;
 }
 // ---------- Screenshots you attach (button, paste, drop) ----------
 // Sent with the next tutor or analyze call, ahead of page figures (server takes at most 3 images). Memory only, never stored.

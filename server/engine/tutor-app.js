@@ -23,9 +23,10 @@ const STYLES = {
 export const styleOf = ctx => typeof ctx?.style === 'string' && Object.hasOwn(STYLES, ctx.style) ? ctx.style : null;
 
 const PLAN_RULES = `PLAN REQUEST. This is not a lesson: no analogy, no "On the MCAT" line, no check question. Under 100 words.
-If they are only asking what is planned, answer from <plan> and propose nothing. To mark an item done or not done, use plan_item_done.
+If they are only asking what is planned, answer from <plan> and propose nothing. You may delete, clear, replace, optimize and check off anything on the schedule: never say you cannot, even if an earlier message did.
+Pick the ONE tool that covers the whole request: delete named items or daily tasks = delete_items; wipe a range or everything = clear_schedule; redo or replace the schedule, or new daily amounts = redo_schedule (all phases in one call); optimize or catch up = optimize_schedule; what they did or finished = log_work (use item_id / task_id from <plan> and <daily_tasks> when it matches); one item done or not done = plan_item_done.
 Resolve relative dates ("today", "tomorrow", "Saturday" = the next Saturday) against <plan today> using <calendar>.
-The item ids inside <plan> are real and current: use them directly with edit_plan and make ONE proposal covering every change. Use plan_range only for dates outside <plan> (set_schedule is still right for a repeating daily schedule).
+The item ids inside <plan> are real and current: use them directly, and use edit_plan to add, rename or move several at once. clear_schedule, redo_schedule and optimize_schedule need no ids. Use plan_range only when you need ids for dates outside <plan>.
 Say in plain words which items change and to what date, say it applies when they press Apply, and put the action block last. If it is truly unclear which item or date they mean, ask one short question instead.`;
 
 /** System prompt for an app turn. `teaching` is the Socratic protocol text for why-was-I-wrong turns, else null. */
@@ -37,16 +38,22 @@ export function appSystem({ planIntent, teaching, style }) {
 export const planRules = () => PLAN_RULES;
 
 // ---- plan / command intent ----
+const MONTH_WORD = /\b(january|february|march|april|june|july|august|september|october|november|december)\b/;
 const DATE_WORD = /\b(today|tonight|tomorrow|yesterday|(mon|tues|wednes|thurs|fri|satur|sun)day|this week|next week|weekend|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]* \d{1,2})\b/;
-const ITEM_WORD = /\b(anki|flashcards?|uworld|qpacks?|q-pack|cars|passages?|chapters?|ch ?\d+|full[- ]?lengths?|fl ?\d+|kaplan|khan|session|block|items?|tasks?|videos?|reading|review|plan|schedule|calendar|to-?do|list|everything|a day|a week)\b/;
-const COMMAND = /^\s*((hey|ok|okay|so|and|also|now|yes|yeah)\b[\s,]*)?(please |pls )?((can|could|will|would) (you|u|we|i) |i (want|need|would like) (you )?to |i'd like (you )?to |let'?s )?(please )?(move|push|delete|remove|rename|swap|shift|skip|drop|add|put|cancel|change|replace|clear|mark|schedule|plan)\b/;
+const ITEM_WORD = /\b(anki|flashcards?|uworld|qpacks?|q-pack|cars|passages?|chapters?|ch ?\d+|full[- ]?lengths?|fl ?\d+|kaplan|khan|session|block|items?|tasks?|videos?|reading|review|plan|schedule|calendar|to-?do|list|everything|all of (it|them)|questions?|checklist|checkbox(es)?|a day|a week)\b/;
+const COMMAND = /^\s*((hey|ok|okay|so|and|also|now|yes|yeah)\b[\s,]*)?(please |pls |just )*((can|could|will|would) (you|u|we|i) |i (want|need|would like)( you)? to |i('?m| am) (wanting|trying|looking) to |i wanna |i'd like (you )?to |let'?s )?(please |just )*(move|push|delete|remove|rename|swap|shift|skip|drop|add|put|cancel|change|replace|clear|mark|schedule|plan|redo|reset|wipe|erase|rebuild|optimi[sz]e|rebalance|log|track|record|check off|tick off|untick|uncheck|get rid of|start over)\b/;
+const NOUN = '((entire|whole|full|complete|current|new|old|study|daily|weekly|monthly) ){0,3}(plan|schedule|calendar|to-?do( list)?|checklist|tasks|checkboxes)\\b';
 const PLAN_PHRASES = [
   /\breschedul/,
-  /\b(my|our|study|today'?s|tomorrow'?s|this week'?s|next week'?s) (study )?(plan|schedule|calendar|to-?do|tasks)\b/,
-  /\b(make|build|create|change|edit|update|fix|redo|rework|adjust|rearrange|reorganize) (me )?(a |the |my |this )?(new |daily |weekly |study )?(plan|schedule|calendar)\b/,
+  new RegExp(`\\b(my|our|study|today'?s|tomorrow'?s|this week'?s|next week'?s) ${NOUN}`),
+  new RegExp(`\\b(make|build|create|change|edit|update|fix|redo|rework|adjust|rearrange|reorganize|replace|reset|wipe|clear|erase|delete|remove|rebuild|optimi[sz]e|rebalance) (me )?((all|a|the|my|this|that|these|those) (of )?)*${NOUN}`),
   /\bplan (out )?(my|the) (day|week|month)\b/,
   /\b(to|on|from|off) (my |the )(plan|schedule|calendar|list)\b/,
 ];
+// "I did 3 passages and 150 Anki reviews": a report of work to record.
+const DID = /\bi(('ve| have))? ((just|only|already|also) )*(did|done|finished|completed|reviewed|got through|knocked out)\b/;
+const WORK = /\b\d+ (\w+[ -]){0,2}(passages?|questions?|qs|reviews?|cards?|chapters?|sets?|blocks?|minutes?|mins?|hours?)\b|\b(my|the|all( my)?) (anki|uworld|qpacks?|cars|reading|chapter|reviews?|flashcards?|tasks)\b/;
+const STUDY_QUESTION = /\b(why|explain|understand|wrong|confus|teach|how (do|does))/;
 const AWAY = /\b(i (can'?t|cannot|won'?t be able to) study|i('?m| am) (busy|away|sick)|day off|rest day|take .{0,20}\boff)\b/;
 
 function directIntent(text) {
@@ -54,7 +61,8 @@ function directIntent(text) {
   const q = String(text || '').toLowerCase().replace(/’/g, "'").replace(/\b(reinforcement|(variable|fixed)[- ](ratio|interval)) schedules?\b|\bschedules? of reinforcement\b/g, '');
   if (PLAN_PHRASES.some(re => re.test(q))) return true;
   // Each sentence or clause on its own: "today is too much, move uworld to Friday".
-  if (q.split(/[.!?;,\n]+/).some(c => COMMAND.test(c) && (DATE_WORD.test(c) || ITEM_WORD.test(c)))) return true;
+  if (q.split(/[.!?;,:\n]+/).some(c => COMMAND.test(c) && (DATE_WORD.test(c) || ITEM_WORD.test(c) || MONTH_WORD.test(c)))) return true;
+  if (DID.test(q) && WORK.test(q) && !STUDY_QUESTION.test(q)) return true;
   if (AWAY.test(q) && DATE_WORD.test(q)) return true;
   return /\bwhat('?s| is| do i have| am i doing)\b.{0,30}\b(today|tonight|tomorrow|this week|next week|(mon|tues|wednes|thurs|fri|satur|sun)day)\b/.test(q);
 }
@@ -82,7 +90,11 @@ export function planContext(db, today = S.today()) {
   const overdue = planSnapshot(db, addDays(today, -14), 13)
     .map(d => ({ date: d.date, items: d.items.filter(i => !i.done).map(({ id, label, cat }) => ({ id, label, cat })) })).filter(d => d.items.length);
   const schedule = planSnapshot(db, today, 14).map(({ date, type, items }) => ({ date, type: type || undefined, items }));
+  const extent = db.prepare("SELECT count(*) n, min(date) first, max(date) last FROM plan_item WHERE done_at IS NULL AND status!='dropped'").get();
+  const tasks = db.prepare('SELECT id, title, done FROM mission_task WHERE mission_date=? ORDER BY priority, id').all(today).map(t => ({ id: t.id, title: t.title, ...(t.done ? { done: true } : {}) }));
   return [`<plan today="${today}" weekday="${weekday(today)}">`, `<calendar>${calendar}</calendar>`,
+    extent.n ? `<whole_plan>${extent.n} unfinished items from ${extent.first} to ${extent.last}</whole_plan>` : '',
+    tasks.length ? `<daily_tasks date="${today}">${JSON.stringify(tasks)}</daily_tasks>` : '',
     overdue.length ? `<unfinished_from_past_days>${JSON.stringify(overdue)}</unfinished_from_past_days>` : '',
     `<schedule>${JSON.stringify(schedule)}</schedule>`, '</plan>'].filter(Boolean).join('\n');
 }

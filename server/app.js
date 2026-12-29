@@ -361,7 +361,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const route = routes.find(r => r.method === req.method && r.re.test(url.pathname));
     if (url.pathname === '/api/tutor' && req.method === 'POST') return tutorStream(req, res);
     { const m = /^\/api\/tutor\/action\/([0-9a-f]{16})\/confirm$/.exec(url.pathname);
-      if (m && req.method === 'POST') { try { const r = await confirmProposal({ db, vaultDir, ankiClient }, m[1]); sync?.markDirty(); return json(res, 200, r); } catch (e) { return json(res, errorStatus(e), { error: e.message }); } } }
+      if (m && req.method === 'POST') { try { const r = await confirmProposal({ db, vaultDir, ankiClient }, m[1]); sync?.markDirty(); gcal?.markDirty(); scheduleArsenalNotes(); return json(res, 200, r); } catch (e) { return json(res, errorStatus(e), { error: e.message }); } } }
     if (!route) return json(res, 404, { error: 'not found' });
     try {
       const raw = route.opts?.upload && /^application\/octet-stream/i.test(req.headers['content-type'] || '');

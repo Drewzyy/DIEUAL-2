@@ -378,7 +378,8 @@ function planSection(plan) {
 VIEWS.schedule = VIEWS['schedule-all'] = () => VIEWS.calendar();
 const CAL = { ym: null, sel: null };
 VIEWS.calendar = async () => {
-  const days = await api('/plan/schedule');
+  // Deleted (dropped) items stay in the database but must not show as planned.
+  const days = (await api('/plan/schedule')).map(d => ({ ...d, items: d.items.filter(i => i.status !== 'dropped') }));
   const n = new Date(), iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const today = iso(n);
   if (!CAL.ym) CAL.ym = today.slice(0, 7);
@@ -661,13 +662,15 @@ function planOpsList(ops) {
   api('/plan/schedule').then(days => draw(new Map(days.flatMap(d => d.items.map(i => [i.id, i.label]))))).catch(() => {});
   return list;
 }
-const appliedText = r => r?.applied == null ? 'Applied' : `Applied ${r.applied} change${r.applied === 1 ? '' : 's'}${r.skipped ? `, skipped ${r.skipped}: ${(r.skipped_why || []).join('; ')}` : ''}`;
+const appliedText = r => r?.message ? r.message.replace(/\.$/, '') : r?.applied == null ? 'Applied' : `Applied ${r.applied} change${r.applied === 1 ? '' : 's'}${r.skipped ? `, skipped ${r.skipped}: ${(r.skipped_why || []).join('; ')}` : ''}`;
 // Plain-language view of a proposed change. Never prints null/undefined.
 function actionSummary(a) {
   const x = a.args || {}, dn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (a.preview) return h('div', { class: 'preview', style: { margin: '6px 0', fontSize: '13px' } }, h('div', {}, a.preview.summary),
+    h('ul', { style: { margin: '6px 0', paddingLeft: '18px', maxHeight: '220px', overflowY: 'auto' } }, (a.preview.lines || []).map(l => h('li', {}, l))));
   if (a.tool === 'edit_plan') return planOpsList(x.ops || []);
   if (a.tool === 'set_schedule') return h('div', { style: { margin: '6px 0' } },
-    h('div', { class: 'muted' }, `${fmtDate(x.start)} to ${fmtDate(x.end)}${x.weekdays ? ' on ' + x.weekdays.map(d => dn[d]).join(', ') : ', every day'}${x.replace ? '. Replaces unfinished items on those days (kept, not deleted).' : '. Added to what is already there.'}`),
+    h('div', { class: 'muted' }, `${fmtDate(x.start)} to ${fmtDate(x.end)}${x.weekdays ? ' on ' + x.weekdays.map(d => dn[d]).join(', ') : ', every day'}${x.replace ? '. Replaces unfinished items on those days.' : '. Added to what is already there.'}`),
     h('ul', { style: { margin: '6px 0', paddingLeft: '18px' } }, (x.tasks || []).map(t => h('li', {}, t.count ? `${t.label}: ${t.count}${t.unit ? ' ' + t.unit : ''}` : t.label))));
   const rows = Object.entries(x).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))
     .map(([k, v]) => h('div', {}, h('span', { class: 'muted' }, k.replace(/_/g, ' ') + ': '), typeof v === 'object' ? (Array.isArray(v) ? `${v.length} item(s)` : Object.values(v).filter(z => z != null).join(', ')) : String(v)));
