@@ -25,6 +25,14 @@ export function examBefore(db, date) {
 }
 const localDay = ts => String(ts).length === 10 ? String(ts) : today(parseUTC(String(ts)));
 
+// Stored attempt times are UTC ISO (Z), so they compare correctly as strings. A date-only value is a local day and stays as it is.
+export function utcStamp(v) {
+  const s = String(v);
+  if (/^\d{4}-\d\d-\d\d$/.test(s)) return s;
+  const d = new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d(\.\d+)?)?$/.test(s) ? s.replace(' ', 'T') + 'Z' : s); // SQLite's form is UTC
+  return Number.isNaN(d.getTime()) ? s : d.toISOString();
+}
+
 // ---------- profile ----------
 const isTimeZone = z => { try { new Intl.DateTimeFormat('en-US', { timeZone: String(z) }); return true; } catch { return false; } };
 export function getProfile(db) {
@@ -146,7 +154,7 @@ export function recordAttempt(db, b, { now = new Date() } = {}) {
       .run(b.source, b.external_id ? String(b.external_id) : null, b.concept_id || null, topic, section, qType, b.stem_note ? String(b.stem_note).slice(0, 1000) : null).lastInsertRowid);
     else if (qType) db.prepare('UPDATE question_record SET question_type=? WHERE id=? AND question_type IS NULL').run(qType, qid);
     if (b.stem_note) db.prepare("UPDATE question_record SET stem_note=? WHERE id=? AND (stem_note IS NULL OR stem_note='')").run(String(b.stem_note).slice(0, 1000), qid);
-    const at = b.attempted_at || new Date().toISOString();
+    const at = b.attempted_at ? utcStamp(b.attempted_at) : new Date().toISOString();
     const correct = b.correct ? 1 : 0, conf = b.confidence != null ? +b.confidence : null;
     // The same question, on the same day, with the same result and answer is one attempt posted twice: hand back the first.
     // A retake on another day, or with a different result or answer, is a new attempt.

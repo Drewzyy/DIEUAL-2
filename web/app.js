@@ -170,7 +170,7 @@ function renderCountdown() {
   const el = $('#countdown');
   if (!PROFILE.exam_date) { el.replaceChildren(h('div', { class: 'muted' }, 'No exam date'), h('a', { href: '#settings' }, 'Set it')); return; }
   if (PROFILE.exam_date < localToday()) { el.replaceChildren(h('div', { class: 'muted' }, 'Exam date has passed'), h('a', { href: '#settings' }, 'Update it')); return; }
-  const d = Math.ceil((new Date(PROFILE.exam_date + 'T08:00:00') - new Date()) / 86400000);
+  const d = Math.round((Date.parse(PROFILE.exam_date) - Date.parse(localToday())) / 86400000); // whole calendar days, as the server counts them
   el.replaceChildren(h('div', { class: 'big' }, d >= 0 ? d : 0, h('small', { class: 'muted', style: { fontSize: '13px', fontWeight: 500 } }, ' days')),
     h('div', { class: 'muted' }, `to ${fmtDate(PROFILE.exam_date)}${PROFILE.target_score ? ` · target ${PROFILE.target_score}` : ''}`));
 }
@@ -256,7 +256,7 @@ VIEWS.dashboard = async () => {
       h('div', { style: { gridColumn: 'span 3' } }, coachCard(plan))) : null,
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('div', { class: 'coach' }, plan?.imported ? null : coach,
       h('div', { class: 'grow' }, h('div', { class: 'muted', style: { fontSize: '12px' } }, `${PROFILE.coach_name || 'Coach'} · highest-value next step`),
-        h('div', { style: { fontSize: '16px', fontWeight: 600 } }, nextTask ? nextTask.title : dash.mission?.tasks.length ? 'All tasks done today. Log what you did and rest.' : PROFILE.exam_date === localToday() ? 'Exam day. No study tasks needed. Good luck.' : 'Set your exam date and daily hours in Settings, then log some practice.'),
+        h('div', { style: { fontSize: '16px', fontWeight: 600 } }, nextTask ? nextTask.title : dash.mission?.tasks.length ? 'All tasks done today. Log what you did and rest.' : dash.exam_passed ? 'Exam date has passed. Update it in Settings.' : PROFILE.exam_date === localToday() ? 'Exam day. No study tasks needed. Good luck.' : 'Set your exam date and daily hours in Settings, then log some practice.'),
         nextTask ? h('div', { class: 'why' }, nextTask.reason) : null),
       h('button', { class: 'primary', onclick: () => go('missions') }, 'Open mission'))),
     h('div', { class: 'grid' },

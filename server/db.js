@@ -589,6 +589,16 @@ export const MIGRATIONS = [
     UPDATE question_record SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
   END;
   `,
+  // 26: attempt times were stored as sent (with an offset, or without a zone), which breaks string comparisons. Rewrite them as UTC.
+  // A time with no zone was read as local time; SQLite's 'YYYY-MM-DD HH:MM:SS' form is already UTC. Date-only values stay.
+  `
+  UPDATE question_attempt SET attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', attempted_at)
+    WHERE (attempted_at GLOB '????-??-??T*[+-]??:??' OR attempted_at GLOB '????-??-?? ??:??*') AND julianday(attempted_at) IS NOT NULL;
+  UPDATE question_attempt SET attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', substr(attempted_at, 1, length(attempted_at) - 2) || ':' || substr(attempted_at, -2))
+    WHERE attempted_at GLOB '????-??-??T*[+-][0-9][0-9][0-9][0-9]' AND julianday(substr(attempted_at, 1, length(attempted_at) - 2) || ':' || substr(attempted_at, -2)) IS NOT NULL;
+  UPDATE question_attempt SET attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', attempted_at, 'utc')
+    WHERE attempted_at GLOB '????-??-??T??:??*' AND attempted_at NOT GLOB '*Z' AND attempted_at NOT GLOB '*T*[+-]*' AND julianday(attempted_at) IS NOT NULL;
+  `,
 ];
 
 export function openDb(file) {

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tx, getMeta, setMeta } from '../db.js';
-import { rebuildConceptStates, deleteAttempt, deleteExam, dropXp, moveExamXp } from './services.js';
+import { rebuildConceptStates, deleteAttempt, deleteExam, dropXp, moveExamXp, utcStamp } from './services.js';
 import { deleteReflection } from './reflections.js';
 import { reclassifyMisses } from './errorTypes.js';
 import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
@@ -333,7 +333,7 @@ export function mergeSnapshot(db, s) {
       }
       if (!qid.has(a.question_uid)) continue;
       db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,blind_review_answer,blind_review_correct,reasoning,uid,updated_at,edited_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at, a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at, a.edited_at ?? null);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(qid.get(a.question_uid), a.attempted_at && utcStamp(a.attempted_at), a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.blind_review_answer, a.blind_review_correct, a.reasoning, a.uid, a.updated_at, a.edited_at ?? null);
       c.added++;
     }
     for (const r of s.question_reviews || []) {
