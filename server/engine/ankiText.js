@@ -58,6 +58,16 @@ export function parseAnkiText(text, { name = '' } = {}) {
   return { meta, rows, delim, width, hasAnkiHeader };
 }
 
+// A first row of column names is a header, never a card.
+const HEADER_WORDS = new Set(['front', 'back', 'question', 'answer', 'term', 'definition', 'prompt', 'response', 'word', 'meaning', 'concept', 'explanation', 'description',
+  'card', 'deck', 'tags', 'tag', 'note', 'notes', 'extra', 'notetype', 'note type', 'guid', 'date', 'source', 'section', 'subject', 'topic', 'correct', 'time', '#', 'q #', 'miss category']);
+const FRONTS = new Set(['front', 'question', 'term', 'prompt', 'word', 'concept']), BACKS = new Set(['back', 'answer', 'definition', 'response', 'meaning', 'explanation', 'description']);
+function isHeaderRow(row, fieldCols) {
+  const word = v => String(v ?? '').trim().toLowerCase();
+  const cells = row.map(word).filter(Boolean);
+  return (FRONTS.has(word(row[fieldCols[0]])) && BACKS.has(word(row[fieldCols[1]]))) || (cells.length >= 2 && cells.every(c => HEADER_WORDS.has(c)));
+}
+
 /** Table -> cards: front = first field column, back = second. Special columns come from the headers. */
 export function tableToCards(t) {
   const { meta, rows } = t;
@@ -68,6 +78,7 @@ export function tableToCards(t) {
   const clean = v => { const s = String(v ?? '').trim(); return (html || /<\/?[a-z][^>]*>|&nbsp;/i.test(s)) ? stripHtml(s) : s.replace(/\s+/g, ' '); };
   const out = [], skipped = [];
   rows.forEach((r, i) => {
+    if (i === 0 && isHeaderRow(r, fieldCols)) return;
     const front = clean(r[fieldCols[0]]).slice(0, 500), back = clean(r[fieldCols[1]]).slice(0, 500);
     if (!front || !back) { skipped.push(`line ${i + 1 + (t.headerOffset || 0)}: needs both a front and a back`); return; }
     out.push({ front, back,

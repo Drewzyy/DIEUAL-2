@@ -64,7 +64,7 @@ const INFO = {
   tutor: ['AI tutor', 'Ask anything from any screen (Ctrl+/). For "Teach me" and "Why was I wrong?" it works Socratically: you try first, you get at most two hints, then the answer, the reason and one retrieval question (say "just tell me" to skip ahead). The tutor searches your vault, sees your weak concepts and error patterns, and knows which screen you are on. Simple questions go to a fast model; passage, calculation and multi-step questions escalate. Runs through Claude Code signed in with your Claude account (Settings → AI); no API key.'],
   obsidian: ['Obsidian vault', 'Markdown notes are the source of truth. Ascend keeps a local search index and re-indexes only changed files. It never overwrites an existing note.'],
   pomodoro: ['Focus timer', 'Completed focus blocks of 20+ minutes count toward your streak and study time. Interruptions are tracked so you can see focus quality.'],
-  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings, generated questions, reflections, your plan and the changes you make to daily tasks merge; edits and deletes of attempts and exams carry over; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki).'],
+  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings, generated questions, reflections, your plan and the changes you make to daily tasks merge; edits and deletes of attempts and exams carry over, and clearing a reflection clears it everywhere; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki).'],
   videos: ['Video Library', 'Videos, audio and reading you trust, tied to concepts. Curated rows were fetched and confirmed on the date shown (the current set is Wikipedia articles; no Khan Academy or YouTube page could be confirmed from the build environment). Rows you add are labelled "added by you" and are only called reachable after you press Check link and the fetch succeeds. Start times are whatever you type. Suggestions on the dashboard come from your weakest concepts and say why. An audio entry can get one retrieval question from the tutor, written from the concept, not from the audio.'],
   labs: ['Interactive labs', 'Three simplified teaching models that run entirely in this window: amino acid charge vs pH, Michaelis-Menten with inhibitors, and a DC circuit. They are for building intuition and checking your own calculations, not for exam-exact numbers (real pKa values shift with context, and real enzymes and circuits have more going on). Nothing you do here is stored.'],
   notifications: ['Notifications', 'The app can remind you about the morning mission, a study block, an evening check-in, Anki reviews that are due and resources about to expire. Everything is computed from your records; a reminder with nothing to say is not sent. Each reminder can go to this computer, to Discord (see the Discord card), or both. Quiet hours, a daily limit, snooze and pause are yours to set. If a reminder is ignored three days in a row it moves 30 minutes later, never past your latest time. Times are your computer\'s local time.'],
@@ -745,13 +745,19 @@ async function questionParts() {
   const cats = new Set();
   const catChips = h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip', role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, catLabel(c))));
   const v = id => document.getElementById(id).value;
+  let sent = null; // {body, key} of a submit not yet confirmed: sending the same thing again reuses its key
   const logForm = h('form', { onsubmit: async e => { e.preventDefault();
+    const button = e.target.querySelector('button[type=submit]');
+    button.disabled = true;
     try {
       const correct = v('l-correct') === '1';
-      const r = await api('/attempts', { method: 'POST', body: { source: v('l-src'), external_id: v('l-ext') || undefined, concept_id: v('l-concept') || undefined, correct,
-        confidence: +v('l-conf'), seconds: +v('l-sec') || undefined, my_answer: v('l-mine') || undefined, correct_answer: v('l-key') || undefined, reasoning: v('l-why') || undefined, stem_note: v('l-note') || undefined, error_categories: [...cats] } });
+      const body = { source: v('l-src'), external_id: v('l-ext') || undefined, concept_id: v('l-concept') || undefined, correct,
+        confidence: +v('l-conf'), seconds: +v('l-sec') || undefined, my_answer: v('l-mine') || undefined, correct_answer: v('l-key') || undefined, reasoning: v('l-why') || undefined, stem_note: v('l-note') || undefined, error_categories: [...cats] };
+      if (sent?.body !== JSON.stringify(body)) sent = { body: JSON.stringify(body), key: crypto.randomUUID() };
+      const r = await api('/attempts', { method: 'POST', body: { ...body, idem_key: sent.key } });
+      sent = null;
       toast(r.duplicate ? 'Already logged today with that result.' : r.missed_id ? 'Logged. Added to your review queue.' : 'Logged.'); await go('missed');
-    } catch (er) { fail(er); } } },
+    } catch (er) { fail(er); } finally { button.disabled = false; } } },
     h('div', { class: 'form' },
       h('div', {}, h('label', { for: 'l-src' }, 'Source'), h('select', { id: 'l-src' }, META.sources.filter(s => s !== 'generated').map(s => h('option', {}, s)))),
       h('div', {}, h('label', { for: 'l-ext' }, 'Question ID (optional)'), h('input', { id: 'l-ext', placeholder: 'e.g. UW 12345' })),
@@ -1966,7 +1972,8 @@ function trackerReportList(r) {
     h('li', {}, `${r.misses} misses and shaky answers in Missed Questions; ${r.diagnosed} already diagnosed from your sheet`),
     h('li', {}, `Matched to a specific concept: ${r.concept_mapped}; to an AAMC category only: ${r.topic_only}. Your topic label is kept on every question.`),
     r.unmapped.length ? h('li', { class: 'warn' }, `Not matched (too broad or ambiguous): ${r.unmapped.map(u => `${u.label} (${u.n})`).join(', ')}`) : null,
-    r.skipped.length ? h('li', { class: 'warn' }, `Skipped ${r.skipped.length} row(s) with no Y/G/N result: ${r.skipped.slice(0, 8).join('; ')}`) : null,
+    r.skipped.length ? h('li', { class: 'warn' }, `Skipped ${r.skipped.length} row(s): ${r.skipped.slice(0, 8).join('; ')}`) : null,
+    r.date_warnings?.length ? h('li', { class: 'warn', 'data-testid': 'date-warnings' }, r.date_warnings.join(' ')) : null,
     r.time_warnings.length ? h('li', { class: 'warn' }, `Times not read: ${r.time_warnings.join('; ')}`) : null,
     r.strategies_note ? h('li', {}, `Exam strategies → vault: ${r.strategies_note}`) : null);
 }

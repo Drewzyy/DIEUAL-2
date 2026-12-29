@@ -1,5 +1,6 @@
 // The seven miss types, and a local rule-based reading of the student's own note into one of them. No AI, no network.
-// Only words the student wrote are read: the AI-drafted "Reasoning gap", "AAMC logic" and "528 move" notes are skipped.
+// Only fields the student writes are read (reasoning, why wrong, time and strategy notes). The AI-drafted "Reasoning gap", "AAMC logic" and
+// "528 move" parts are skipped, and so are fields an import or the tutor fills (corrected understanding, path to correct, takeaway, mindset).
 import { tx } from '../db.js';
 
 export const ERROR_CATEGORIES = ['content_gap', 'logic_reasoning', 'passage_comprehension', 'question_comprehension', 'equation_math', 'timing', 'carelessness'];
@@ -173,10 +174,9 @@ export function studentNotes(row) {
     parts[cur].push(m ? line.slice(m[0].length) : line);
   }
   return [
-    { text: row.why_wrong, boost: 1 }, { text: parts.mine.join('\n'), boost: 0.4 }, { text: row.takeaway }, { text: row.mindset },
+    { text: row.why_wrong, boost: 1 }, { text: parts.mine.join('\n'), boost: 0.4 },
     { text: parts.next.join('\n') }, { text: parts.explained.join('\n'), firstPerson: true },
     { text: row.time_note }, { text: row.strategy_note },
-    { text: row.corrected_understanding, boost: -0.5 }, { text: row.path_to_correct, boost: -0.5 },
   ].filter(n => n.text && String(n.text).trim());
 }
 
@@ -200,8 +200,7 @@ export const SLOW_SECONDS = 150;
 /** Sets one miss's type from the student's words (or, failing that, from the recorded time). A type the student picked (category_source other than 'auto' with a row) is never touched.
  *  Keeps updated_at, so this derived value never wins a sync merge over an edit made on another device. Returns true when it changed. */
 export function autoClassify(db, missedId) {
-  const m = db.prepare(`SELECT m.id, m.category_source, m.why_wrong, m.takeaway, m.mindset, m.time_note, m.strategy_note, m.corrected_understanding,
-    m.path_to_correct, m.updated_at, a.reasoning, a.seconds, a.correct
+  const m = db.prepare(`SELECT m.id, m.category_source, m.why_wrong, m.time_note, m.strategy_note, m.updated_at, a.reasoning, a.seconds, a.correct
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id WHERE m.id=?`).get(missedId);
   if (!m || m.correct || m.category_source === 'user') return false;
   const have = db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(m.id).map(x => x.category);

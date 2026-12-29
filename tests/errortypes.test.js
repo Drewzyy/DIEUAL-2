@@ -99,7 +99,7 @@ test('types from earlier versions are read as one of the seven', () => {
 });
 
 test('backfill types old untyped misses from their note, once, leaving old picks and edit times alone', () => {
-  assert.match(MIGRATIONS.at(-1), /category_source/);
+  assert.ok(MIGRATIONS.some(m => m.includes('ADD COLUMN category_source')));
   const db = fresh();
   const old = miss(db, undefined), picked = miss(db, undefined), blank = miss(db, undefined);
   db.prepare("UPDATE question_attempt SET reasoning='forgot the formula'").run();
@@ -131,7 +131,7 @@ test('first-person patterns, decimals, "idk" and the extra labels', () => {
 });
 
 test('the student\'s other fields are read, and a long time types a miss the words do not', () => {
-  for (const k of ['time_note', 'strategy_note', 'corrected_understanding', 'path_to_correct'])
+  for (const k of ['why_wrong', 'reasoning', 'time_note', 'strategy_note'])
     assert.equal(classifyNote(studentNotes({ [k]: 'ran out of time' })), 'timing', k);
   const db = fresh();
   const slow = miss(db, undefined, { seconds: 150 }), quick = miss(db, undefined, { seconds: 149 }), said = miss(db, 'silly mistake', { seconds: 400 });

@@ -1,6 +1,6 @@
 // Daily mission planner. Candidates come only from stored data; each task carries its reason.
 import { tx } from '../db.js';
-import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, sourceForProvider, amount, countTowardQbank } from './services.js';
+import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, dropXp, sourceForProvider, amount, countTowardQbank } from './services.js';
 import { takenFullLengths, plannedFullLengths, blockedDay, uworldPace, getPlanPhases } from './planReopt.js';
 import { fullLengthSlots, reviewedExamOn, reviewDates, addDays } from './calendarPlan.js';
 import { ankiSummary } from './anki.js';
@@ -267,6 +267,7 @@ export function updateTask(db, id, patch = {}) {
     db.prepare('UPDATE mission_task SET title=?, question_count=?, actual=?, counted=?, removed=?, done=?, done_at=?, updated_at=? WHERE id=?')
       .run(n.title, n.question_count, n.actual, n.counted, n.removed, done ? 1 : 0, n.done_at, new Date().toISOString(), id);
     if (done && !t.done) awardXp(db, 'mission_task', 5, `task:${t.uid}`);
+    if (!done && t.done) dropXp(db, `task:${t.uid}`);
     return db.prepare('SELECT * FROM mission_task WHERE id=?').get(id);
   });
 }

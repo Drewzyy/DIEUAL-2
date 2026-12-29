@@ -6,14 +6,14 @@
 //   anything else                                              -> 415 saying what was detected
 import { importCommandCenter } from './plan.js';
 import { parseCommandCenter } from './planImport.js';
-import { importTracker } from './trackerImport.js';
+import { importTracker, trackerCsv } from './trackerImport.js';
 import { readWorkbook, unzip } from './xlsx.js';
 import { importAnkiPackage, ankiPackageEntries, isSqlite, ImportError } from './ankiFile.js';
 import { parseAnkiText, importAnkiText } from './ankiText.js';
 
 export const MAX_IMPORT_BYTES = 512 * 1024 * 1024;
 const MAX_TEXT = 30 * 1024 * 1024;
-export const ACCEPTED = 'MCAT Ascend imports: a Command Center .html file, a Q Tracker .xlsx (with a "Question Review" sheet), an Anki .apkg or .colpkg package, an Anki plain-text export (.txt / .csv with front and back columns), or a .jpg / .png photo or screenshot.';
+export const ACCEPTED = 'MCAT Ascend imports: a Command Center .html file, a Q Tracker .xlsx (with a "Question Review" sheet) or CSV (Date, Source and Correct columns), an Anki .apkg or .colpkg package, an Anki plain-text export (.txt / .csv with front and back columns), or a .jpg / .png photo or screenshot.';
 
 const MAGIC = [
   [[0x25, 0x50, 0x44, 0x46], 'a PDF document'], [[0x89, 0x50, 0x4e, 0x47], 'a PNG image'], [[0xff, 0xd8, 0xff], 'a JPEG image'], [[0x47, 0x49, 0x46, 0x38], 'a GIF image'],
@@ -52,6 +52,8 @@ export function sniff(name, buf) {
   }
   if (/^\s*(<!doctype html|<html)/i.test(text)) return { kind: 'unknown', detail: 'an HTML page that is not a Command Center file (it has no `const DATA =` plan)' };
   if (/^\s*[{[]/.test(text)) return { kind: 'unknown', detail: 'a JSON file' };
+  // before the card reader: a tracker saved as CSV has columns too
+  if (trackerCsv(text)) return { kind: 'tracker', detail: 'a Q Tracker CSV' };
   const t = parseAnkiText(text, { name });
   if (t) return { kind: 'anki_text', detail: `an Anki text export (${t.rows.length} row${t.rows.length === 1 ? '' : 's'}, ${t.delim === '\t' ? 'tab' : t.delim}-separated)`, text };
   return { kind: 'unknown', detail: `a text file (${text.split(/\r?\n/).filter(Boolean).length} lines) that is not a Command Center plan and has no tab-separated front/back columns` };

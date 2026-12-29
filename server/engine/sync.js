@@ -2,14 +2,17 @@
 // Each device writes ONE file it alone owns: <vault>/MCAT Ascend Sync/<device>.md (a full snapshot, JSON in a code block).
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
-// Merge rules: attempts, sessions, XP, generated questions are immutable (union). Profile, resources, missed reviews,
-// timed question reviews, exams, plan items, daily reflections and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins. Attempt edits: newest edit wins. Resource, attempt and exam deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
+// Merge rules: attempts are a union. Profile, resources, missed reviews, timed question reviews, exams, sessions, generated questions,
+// question records, plan items, daily reflections and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins.
+// Attempt edits: newest edit wins. Resource, attempt, exam and reflection deletes travel as tombstones. XP: each device's file is its whole
+// ledger and replaces what was held for that device. Concept memory state is rebuilt from all attempts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tx, getMeta, setMeta } from '../db.js';
-import { rebuildConceptStates, deleteAttempt, deleteExam } from './services.js';
+import { rebuildConceptStates, deleteAttempt, deleteExam, dropXp, moveExamXp } from './services.js';
+import { deleteReflection } from './reflections.js';
 import { reclassifyMisses } from './errorTypes.js';
 import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
 
@@ -17,15 +20,77 @@ export const SYNC_DIR = 'MCAT Ascend Sync';
 const FORMAT = 1;
 const iso = s => { if (!s) return '1970-01-01T00:00:00.000Z'; const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); return isNaN(d) ? '1970-01-01T00:00:00.000Z' : d.toISOString(); };
 
+// The id is made once and kept: renaming the computer must not start a second file whose contents come back as "another device".
 export function deviceInfo(db) {
-  const host = os.hostname();
   let id = getMeta(db, 'device_id');
-  // a data folder copied to another computer must not keep writing the same file
-  if (!id || getMeta(db, 'device_host') !== host) {
-    id = crypto.randomBytes(6).toString('hex');
-    setMeta(db, 'device_id', id); setMeta(db, 'device_host', host);
+  if (!id) { id = crypto.randomBytes(6).toString('hex'); setMeta(db, 'device_id', id); }
+  if (!pastIds(db).includes(id)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), id]));
+  return { id, name: getMeta(db, 'device_name') || os.hostname() };
+}
+/** Every id this data folder has ever written under. Files with these ids are never imported. */
+const pastIds = db => JSON.parse(getMeta(db, 'device_ids') || '[]');
+
+// XP refs that name a local row id are sent by the row's uid, and turned back into the receiver's id on arrival.
+const XP_REF = { attempt: 'question_attempt', review: 'missed_review', resolve: 'missed_review', session: 'study_session' };
+const OWN_XP = `SELECT occurred_at,kind,points,ref FROM xp_event WHERE ref NOT GLOB '*@${'[0-9a-f]'.repeat(12)}'`;
+function exportXp(db) {
+  return db.prepare(OWN_XP).all().map(x => {
+    const m = /^(\w+):(\d+)$/.exec(x.ref), table = m && XP_REF[m[1]];
+    const uid = table && db.prepare(`SELECT uid FROM ${table} WHERE id=?`).get(+m[2])?.uid;
+    return uid ? { ...x, ref: `${m[1]}:${uid}` } : x;
+  });
+}
+// A file written before its device saw a change made here must not bring back XP that change took away.
+const TAKEN_BACK = {
+  attempt: 'SELECT 1 FROM question_attempt WHERE uid=? AND NOT (correct=1 AND coalesce(confidence,0)>=3)',
+  task: `SELECT 1 FROM mission_task WHERE uid=? AND done=0 AND updated_at>'${UNTOUCHED}'`,
+  plan: 'SELECT 1 FROM plan_item WHERE uid=? AND done_at IS NULL',
+};
+/** Make what is held for one device equal to its ledger. Returns true when anything differed. */
+function replaceXp(db, device, ledger, dead) {
+  const want = new Map();
+  for (const x of ledger) {
+    const m = /^(\w+):(.+)$/.exec(x.ref), table = m && XP_REF[m[1]];
+    let ref = x.ref;
+    if (m && TAKEN_BACK[m[1]] && db.prepare(TAKEN_BACK[m[1]]).get(m[2])) continue;
+    if (table) {
+      if (dead.has(m[2])) continue;
+      const id = db.prepare(`SELECT id FROM ${table} WHERE uid=?`).get(m[2])?.id;
+      // a bare number is another device's row id (older app versions): it must not be read as one of ours
+      if (id) ref = `${m[1]}:${id}`; else if (/^\d+$/.test(m[2])) ref = `old-${x.ref}`;
+    }
+    want.set(`${ref}@${device}`, x);
   }
-  return { id, name: getMeta(db, 'device_name') || host };
+  const have = db.prepare('SELECT occurred_at,kind,points,ref FROM xp_event WHERE substr(ref,-13)=?').all(`@${device}`);
+  const line = (ref, x) => JSON.stringify([ref, x.kind, x.points, x.occurred_at]);
+  if (have.map(x => line(x.ref, x)).sort().join() === [...want].map(([ref, x]) => line(ref, x)).sort().join()) return false;
+  db.prepare('DELETE FROM xp_event WHERE substr(ref,-13)=?').run(`@${device}`);
+  const add = db.prepare('INSERT OR IGNORE INTO xp_event(occurred_at,kind,points,ref) VALUES (?,?,?,?)');
+  for (const [ref, x] of want) add.run(x.occurred_at, x.kind, x.points, ref);
+  return true;
+}
+
+/** Update a row and leave updated_at at `at` even when that equals its old value (the touch trigger would re-stamp it). */
+function setAt(db, table, id, fields, at) {
+  const keys = Object.keys(fields);
+  const up = db.prepare(`UPDATE ${table} SET ${keys.map(k => k + '=?').join(',')}, updated_at=? WHERE id=?`);
+  for (let i = 0; i < 2; i++) up.run(...keys.map(k => fields[k]), at, id);
+}
+
+/** Two copies of one question: the newer one wins, but a blank never erases something written. */
+function mergeQuestion(db, id, q) {
+  const l = db.prepare('SELECT * FROM question_record WHERE id=?').get(id);
+  const theirs = iso(q.updated_at) > iso(l.updated_at);
+  const [first, second] = theirs ? [q, l] : [l, q];
+  const next = {};
+  for (const k of ['stem_note', 'topic_label', 'question_type', 'pct_others']) next[k] = first[k] || first[k] === 0 ? first[k] : second[k] ?? first[k] ?? null;
+  // concept, topic and section describe one choice and travel together
+  const known = x => !x.concept_id || db.prepare('SELECT 1 FROM concept WHERE id=?').get(x.concept_id);
+  const tagged = [first, second].find(x => (x.concept_id || x.topic_id) && known(x));
+  Object.assign(next, { concept_id: tagged?.concept_id ?? null, topic_id: tagged?.topic_id ?? null, section: tagged?.section ?? l.section ?? q.section ?? null });
+  if (Object.keys(next).every(k => (next[k] ?? null) === (l[k] ?? null))) return false;
+  setAt(db, 'question_record', id, next, theirs ? q.updated_at : l.updated_at);
+  return true;
 }
 
 const TASK = ['mission_date', 'kind', 'title', 'objective', 'reason', 'resource', 'minutes', 'question_count', 'success_criteria', 'concept_id', 'priority', 'done', 'done_at', 'updated_at', 'removed', 'actual', 'counted'];
@@ -53,7 +118,7 @@ export function exportSnapshot(db) {
       FROM question_review r JOIN question_attempt a ON a.id=r.attempt_id`),
     exams: all('SELECT uid,taken_on,provider,name,total,cp,cars,bb,ps,minutes,confidence,notes,updated_at FROM exam'),
     sessions: all('SELECT uid,started_at,ended_at,kind,task,planned_minutes,interruptions,completed,updated_at FROM study_session'),
-    xp: all("SELECT occurred_at,kind,points,ref FROM xp_event WHERE ref NOT LIKE '%@%'"),
+    xp: exportXp(db),
     generated: all(`SELECT g.uid,g.concept_id,g.mode,g.difficulty,g.passage,g.stem,g.choices,g.status,g.verifier_notes,g.created_at,g.updated_at,
       k.answer,k.explanation,k.distractor_notes FROM generated_question g LEFT JOIN generated_answer_key k ON k.question_id=g.id`),
     tombstones: all('SELECT * FROM sync_tombstone'),
@@ -94,16 +159,17 @@ export function parseSyncFile(text) {
 /** Read every other device's file whose mtime changed and merge it. */
 export function importSyncFiles(db, vaultDir, { force = false } = {}) {
   const dir = path.join(vaultDir, SYNC_DIR);
-  const me = deviceInfo(db).id, report = [];
+  deviceInfo(db);
+  const mine = new Set(pastIds(db)), report = [];
   if (!fs.existsSync(dir)) return report;
   for (const f of fs.readdirSync(dir)) {
-    if (!f.endsWith('.md') || f === `${me}.md`) continue;
+    if (!f.endsWith('.md') || mine.has(f.slice(0, -3))) continue;
     const abs = path.join(dir, f), mtime = fs.statSync(abs).mtimeMs;
     const known = db.prepare('SELECT file_mtime FROM sync_device WHERE device=?').get(f.slice(0, -3));
     if (!force && known?.file_mtime === mtime) continue;
     try {
       const snap = parseSyncFile(fs.readFileSync(abs, 'utf8'));
-      if (snap.device === me) continue;
+      if (mine.has(snap.device)) continue;
       const counts = mergeSnapshot(db, snap);
       db.prepare(`INSERT INTO sync_device(device,name,file_mtime,last_import,exported_at) VALUES (?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET
         name=excluded.name,file_mtime=excluded.file_mtime,last_import=excluded.last_import,exported_at=excluded.exported_at`).run(snap.device, snap.name, mtime, new Date().toISOString(), snap.exported_at);
@@ -167,17 +233,30 @@ export function mergeSnapshot(db, s) {
           .run(q.source, q.external_id, okConcept ? q.concept_id : null, q.topic_id, q.section, q.question_type, q.stem_note, q.topic_label ?? null, q.pct_others ?? null, q.created_at, q.uid, q.updated_at).lastInsertRowid) };
         c.added++;
       }
+      // generated questions are numbered per device, so two records that only share the number are not the same question
+      else if ((q.source !== 'generated' || db.prepare('SELECT 1 FROM question_record WHERE id=? AND uid=?').get(l.id, q.uid)) && mergeQuestion(db, l.id, q)) c.updated++;
       qid.set(q.uid, l.id);
     }
     const aid = uid => db.prepare('SELECT id FROM question_attempt WHERE uid=?').get(uid)?.id;
     for (const a of s.attempts || []) {
       if (dead.has(a.uid)) continue;
-      const have = db.prepare('SELECT id, edited_at FROM question_attempt WHERE uid=?').get(a.uid);
+      const have = db.prepare('SELECT id, correct, edited_at, updated_at, blind_review_answer, blind_review_correct FROM question_attempt WHERE uid=?').get(a.uid);
       if (have) {
         // attempts only change when the student edits one: the newest edit wins
         if (a.edited_at && newer(a.edited_at, have.edited_at)) {
           db.prepare('UPDATE question_attempt SET correct=?, confidence=?, seconds=?, my_answer=?, correct_answer=?, reasoning=?, updated_at=?, edited_at=?, idem_key=NULL WHERE id=?')
             .run(a.correct, a.confidence, a.seconds, a.my_answer, a.correct_answer, a.reasoning, a.updated_at, a.edited_at, have.id);
+          if (!(a.correct && a.confidence >= 3)) dropXp(db, `attempt:${have.id}`);
+          const m = a.correct !== have.correct && db.prepare('SELECT id FROM missed_review WHERE attempt_id=?').get(have.id);
+          if (m) dropXp(db, `review:${m.id}`, `resolve:${m.id}`);
+          c.updated++;
+        }
+        // blind review is added after the fact: fill it in whichever copy lacks it, else the later change wins
+        const later = newer(a.updated_at, have.updated_at);
+        if (a.blind_review_answer != null && (have.blind_review_answer == null || later)
+          && (a.blind_review_answer !== have.blind_review_answer || a.blind_review_correct !== have.blind_review_correct)) {
+          db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=?, updated_at=? WHERE id=?')
+            .run(a.blind_review_answer, a.blind_review_correct, later ? a.updated_at : have.updated_at, have.id);
           c.updated++;
         }
         continue;
@@ -197,41 +276,58 @@ export function mergeSnapshot(db, s) {
     const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at', 'mindset', 'guessed', 'strategy_note', 'time_note', 'category_source'];
     for (const m of s.missed || []) {
       const attempt = aid(m.attempt_uid); if (!attempt) continue;
-      const l = db.prepare('SELECT id, updated_at FROM missed_review WHERE uid=? OR attempt_id=?').get(m.uid, attempt);
+      const l = db.prepare('SELECT id, updated_at, status FROM missed_review WHERE uid=? OR attempt_id=?').get(m.uid, attempt);
       const resolvedBy = m.resolved_by_uid ? aid(m.resolved_by_uid) ?? null : null;
       let id;
       if (!l) { id = Number(db.prepare(`INSERT INTO missed_review(attempt_id,${F.join(',')},resolved_by_attempt,uid,updated_at) VALUES (?,${F.map(() => '?').join(',')},?,?,?)`).run(attempt, ...F.map(k => m[k] ?? null), resolvedBy, m.uid, m.updated_at).lastInsertRowid); c.added++; }
-      else if (newer(m.updated_at, l.updated_at)) { id = l.id; db.prepare(`UPDATE missed_review SET ${F.map(k => k + '=?').join(',')},resolved_by_attempt=?,updated_at=? WHERE id=?`).run(...F.map(k => m[k] ?? null), resolvedBy, m.updated_at, id); c.updated++; }
+      else if (newer(m.updated_at, l.updated_at)) { id = l.id; db.prepare(`UPDATE missed_review SET ${F.map(k => k + '=?').join(',')},resolved_by_attempt=?,updated_at=? WHERE id=?`).run(...F.map(k => m[k] ?? null), resolvedBy, m.updated_at, id); c.updated++;
+        // reopened elsewhere: the XP this device gave for it goes too
+        if (m.status === 'open' && l.status !== 'open') dropXp(db, `review:${id}`);
+        if (m.status !== 'resolved' && l.status === 'resolved') dropXp(db, `resolve:${id}`);
+      }
       if (id) { db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(id); for (const cat of m.categories || []) db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(id, cat); }
     }
     const EX = ['taken_on', 'provider', 'name', 'total', 'cp', 'cars', 'bb', 'ps', 'minutes', 'confidence', 'notes'];
     for (const e of s.exams || []) {
       if (dead.has(e.uid)) continue;
-      const l = db.prepare('SELECT updated_at FROM exam WHERE uid=?').get(e.uid);
+      const l = db.prepare('SELECT taken_on, provider, updated_at FROM exam WHERE uid=?').get(e.uid);
       if (!l) { db.prepare(`INSERT INTO exam(${EX.join(',')},uid,updated_at) VALUES (${EX.map(() => '?').join(',')},?,?)`).run(...EX.map(k => e[k] ?? null), e.uid, e.updated_at); c.added++; }
-      else if (newer(e.updated_at, l.updated_at)) { db.prepare(`UPDATE exam SET ${EX.map(k => k + '=?').join(',')},updated_at=? WHERE uid=?`).run(...EX.map(k => e[k] ?? null), e.updated_at, e.uid); c.updated++; }
+      else if (newer(e.updated_at, l.updated_at)) { db.prepare(`UPDATE exam SET ${EX.map(k => k + '=?').join(',')},updated_at=? WHERE uid=?`).run(...EX.map(k => e[k] ?? null), e.updated_at, e.uid); moveExamXp(db, l, e); c.updated++; }
     }
+    for (const t of s.tombstones || []) if (t.kind === 'reflection' && deleteReflection(db, t.uid.slice('reflection:'.length), t.deleted_at)) c.updated++;
     for (const x of s.reflections || []) {
+      // an empty body (older app versions) is a deletion too
+      if (!x.body?.trim()) { if (deleteReflection(db, x.date, x.updated_at)) c.updated++; continue; }
+      const gone = db.prepare('SELECT deleted_at FROM sync_tombstone WHERE uid=?').get(`reflection:${x.date}`);
+      if (gone && !newer(x.updated_at, gone.deleted_at)) continue;
       const l = db.prepare('SELECT updated_at FROM reflection WHERE date=?').get(x.date);
       if (!l) { db.prepare('INSERT INTO reflection(date,body,updated_at) VALUES (?,?,?)').run(x.date, x.body, x.updated_at); c.added++; }
       else if (newer(x.updated_at, l.updated_at)) { db.prepare('UPDATE reflection SET body=?, updated_at=? WHERE date=?').run(x.body, x.updated_at, x.date); c.updated++; }
     }
-    for (const x of s.sessions || []) if (!db.prepare('SELECT 1 FROM study_session WHERE uid=?').get(x.uid)) {
-      db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(x.started_at, x.ended_at, x.kind, x.task, x.planned_minutes, x.interruptions, x.completed, x.uid, x.updated_at); c.added++;
+    for (const x of s.sessions || []) {
+      const l = db.prepare('SELECT id, updated_at FROM study_session WHERE uid=?').get(x.uid);
+      const v = [x.started_at, x.ended_at, x.kind, x.task, x.planned_minutes, x.interruptions, x.completed];
+      if (!l) { db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').run(...v, x.uid, x.updated_at); c.added++; }
+      else if (newer(x.updated_at, l.updated_at)) { db.prepare('UPDATE study_session SET started_at=?,ended_at=?,kind=?,task=?,planned_minutes=?,interruptions=?,completed=?,updated_at=? WHERE id=?').run(...v, x.updated_at, l.id); c.updated++; }
     }
-    for (const x of s.xp || []) c.added += db.prepare('INSERT OR IGNORE INTO xp_event(occurred_at,kind,points,ref) VALUES (?,?,?,?)').run(x.occurred_at, x.kind, x.points, `${x.ref}@${s.device}`).changes;
-    for (const g of s.generated || []) if (!db.prepare('SELECT 1 FROM generated_question WHERE uid=?').get(g.uid) && db.prepare('SELECT 1 FROM concept WHERE id=?').get(g.concept_id)) {
-      const id = Number(db.prepare('INSERT INTO generated_question(concept_id,mode,difficulty,passage,stem,choices,status,verifier_notes,created_at,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .run(g.concept_id, g.mode, g.difficulty, g.passage, g.stem, g.choices, g.status, g.verifier_notes, g.created_at, g.uid, g.updated_at).lastInsertRowid);
-      if (g.answer) db.prepare('INSERT INTO generated_answer_key(question_id,answer,explanation,distractor_notes) VALUES (?,?,?,?)').run(id, g.answer, g.explanation, g.distractor_notes);
-      c.added++;
+    for (const g of s.generated || []) {
+      if (!db.prepare('SELECT 1 FROM concept WHERE id=?').get(g.concept_id)) continue;
+      const l = db.prepare('SELECT id, updated_at FROM generated_question WHERE uid=?').get(g.uid);
+      if (l && !newer(g.updated_at, l.updated_at)) continue;
+      const v = [g.concept_id, g.mode, g.difficulty, g.passage, g.stem, g.choices, g.status, g.verifier_notes];
+      let id = l?.id;
+      if (l) db.prepare('UPDATE generated_question SET concept_id=?,mode=?,difficulty=?,passage=?,stem=?,choices=?,status=?,verifier_notes=?,updated_at=? WHERE id=?').run(...v, g.updated_at, id);
+      else id = Number(db.prepare('INSERT INTO generated_question(concept_id,mode,difficulty,passage,stem,choices,status,verifier_notes,created_at,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(...v, g.created_at, g.uid, g.updated_at).lastInsertRowid);
+      if (g.answer) db.prepare(`INSERT INTO generated_answer_key(question_id,answer,explanation,distractor_notes) VALUES (?,?,?,?)
+        ON CONFLICT(question_id) DO UPDATE SET answer=excluded.answer, explanation=excluded.explanation, distractor_notes=excluded.distractor_notes`).run(id, g.answer, g.explanation, g.distractor_notes);
+      c[l ? 'updated' : 'added']++;
     }
     for (const d of s.plan_days || []) c.added += db.prepare('INSERT OR IGNORE INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,?)').run(d.date, d.dow, d.type, d.phase, d.note).changes;
     for (const it of s.plan_items || []) {
       // A file from an older version has no status: only its ticks apply, so it can't undo a move or removal made here.
       const full = it.status != null;
       const l = db.prepare('SELECT updated_at, done_at, status FROM plan_item WHERE uid=?').get(it.uid);
+      const unticked = () => { if (l.done_at && !it.done_at) dropXp(db, `plan:${it.uid}`); };
       if (!l) {
         if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(it.date)) continue;
         db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note,actual,counted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -245,16 +341,17 @@ export function mergeSnapshot(db, s) {
         .run(it.date, it.idx, it.label, it.cat, it.status, it.orig_date ?? null, it.status_note ?? null, it.done_at, it.updated_at, it.uid);
       else db.prepare('UPDATE plan_item SET done_at=?, updated_at=? WHERE uid=?').run(it.done_at, it.updated_at, it.uid);
       if (full && it.actual !== undefined) db.prepare('UPDATE plan_item SET actual=?, counted=? WHERE uid=?').run(it.actual, it.counted ?? 0, it.uid);
+      unticked();
       c.updated++;
     }
     // daily tasks: newest change wins. The question-bank count an amount added travels with the resource, so it is not added again here.
     for (const t of s.mission_tasks || []) {
       db.prepare('INSERT OR IGNORE INTO daily_mission(date) VALUES (?)').run(t.mission_date);
       ensureTaskUids(db, t.mission_date);
-      const l = db.prepare('SELECT updated_at FROM mission_task WHERE uid=?').get(t.uid);
+      const l = db.prepare('SELECT updated_at, done FROM mission_task WHERE uid=?').get(t.uid);
       const v = TASK.map(k => t[k] ?? null);
       if (!l) { db.prepare(`INSERT INTO mission_task(${TASK.join(',')},uid) VALUES (${TASK.map(() => '?').join(',')},?)`).run(...v, t.uid); c.added++; }
-      else if (newer(t.updated_at, l.updated_at)) { db.prepare(`UPDATE mission_task SET ${TASK.map(k => k + '=?').join(',')} WHERE uid=?`).run(...v, t.uid); c.updated++; }
+      else if (newer(t.updated_at, l.updated_at)) { db.prepare(`UPDATE mission_task SET ${TASK.map(k => k + '=?').join(',')} WHERE uid=?`).run(...v, t.uid); c.updated++; if (l.done && !t.done) dropXp(db, `task:${t.uid}`); }
     }
     // Google Calendar mapping: newest row wins per key (a delete is a row with deleted=1); locks: newest per day
     for (const g of s.gcal_events || []) {
@@ -267,6 +364,8 @@ export function mergeSnapshot(db, s) {
     for (const d of s.discord_sent || []) c.added += db.prepare(`INSERT INTO discord_sent(key,type,day,title,device,sent_at,updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(key) DO UPDATE SET type=excluded.type,day=excluded.day,title=excluded.title,device=excluded.device,sent_at=excluded.sent_at,updated_at=excluded.updated_at WHERE excluded.sent_at < discord_sent.sent_at`)
       .run(d.key, d.type, d.day, d.title ?? null, d.device, d.sent_at, d.updated_at ?? d.sent_at).changes;
+    // after the rows its refs point at
+    if (s.xp && replaceXp(db, s.device, s.xp, dead)) c.updated++;
     if (c.added || c.updated) { rebuildConceptStates(db); reclassifyMisses(db); } // a file from an older app carries no types
   });
   return c;
@@ -295,5 +394,5 @@ export function syncStatus(db, vaultDir) {
   const me = deviceInfo(db);
   return { enabled: getMeta(db, 'sync_enabled') !== '0', device: me, folder: vaultDir ? path.join(vaultDir, SYNC_DIR) : null,
     last_export: getMeta(db, 'sync_last_export') || null, last_error: getMeta(db, 'sync_last_error') || null,
-    others: db.prepare('SELECT device, name, last_import, exported_at FROM sync_device ORDER BY exported_at DESC').all() };
+    others: db.prepare('SELECT device, name, last_import, exported_at FROM sync_device ORDER BY exported_at DESC').all().filter(o => !pastIds(db).includes(o.device)) };
 }

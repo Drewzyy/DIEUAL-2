@@ -200,7 +200,7 @@ test('Anki text: headerless tab files, CSV only when the name says csv, quoted f
   assert.equal(parseAnkiText('a,b\nc,d\n', { name: 'x.txt' }), null, 'comma without csv name or header is not trusted');
   assert.ok(parseAnkiText('a,b\nc,d\n', { name: 'x.csv' }));
   const csv = importAnkiText(db, 'front,back\n"What is a, b?","A ""quoted"" answer\nwith newline"\n', { name: 'cards.csv' });
-  assert.equal(csv.cards.added, 2);
+  assert.equal(csv.cards.added, 1, 'the header row is not a card');
   assert.equal(db.prepare("SELECT back FROM flashcard WHERE front='What is a, b?'").get().back, 'A "quoted" answer with newline');
   const wide = importAnkiText(db, 'F\tB\textra1\textra2\n'); assert.ok(wide.warnings.some(w => /4 field columns/.test(w)));
   assert.deepEqual(parseDelimited('a\tb\n', '\t'), [['a', 'b']]);

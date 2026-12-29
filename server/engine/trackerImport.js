@@ -7,7 +7,8 @@ import path from 'node:path';
 import { tx } from '../db.js';
 import { readWorkbook, serialToDate } from './xlsx.js';
 import { mapTopic, normalizeLabel } from './topicMap.js';
-import { rebuildConceptStates } from './services.js';
+import { rebuildConceptStates, isDate } from './services.js';
+import { parseHeaders, parseDelimited } from './ankiText.js';
 import { categoryFromLabel, autoClassify } from './errorTypes.js';
 import { AAMC_QBANK_RE } from './qbankNames.js';
 
@@ -19,35 +20,81 @@ function sourceCode(s) {
 }
 const clean = v => v == null ? null : String(v).trim() || null;
 
+const headerNames = row => (row || []).map(h => String(h ?? '').toUpperCase().replace(/\s+/g, ' ').trim());
+
+/** A tracker sheet saved as CSV/TSV: { rows } when the first line has Date, Source and Correct columns, else null. */
+export function trackerCsv(text) {
+  const { body } = parseHeaders(String(text).replace(/^\uFEFF/, ''));
+  const first = body.slice(0, body.search(/\r|\n|$/));
+  for (const delim of [',', '\t', ';']) {
+    const head = headerNames(parseDelimited(first, delim)[0]);
+    if (['DATE', 'SOURCE', 'CORRECT'].every(n => head.some(h => h.startsWith(n)))) return { rows: parseDelimited(body, delim) };
+  }
+  return null;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** A date cell (Excel serial, YYYY-MM-DD, M/D/YYYY or "Mon D, YYYY") -> { date, ambiguous, dayFirst }. date is null when unreadable. */
+export function trackerDate(v, date1904 = false) {
+  if (typeof v === 'number') { const d = v > 0 && v < 100000 ? serialToDate(v, date1904) : null; return { date: isDate(d) ? d : null }; }
+  const s = String(v).trim();
+  const make = (y, m, d) => { const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`; return isDate(iso) ? iso : null; };
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/.exec(s);
+  if (m) return { date: make(m[1], m[2], m[3]) };
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: .*)?$/.exec(s);
+  if (m) return { date: make(m[3], m[1], m[2]), ambiguous: +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2], dayFirst: +m[1] > 12 && +m[2] <= 12 };
+  m = /^([a-z]{3,9})\.? (\d{1,2}),? (\d{4})$/i.exec(s);
+  const month = m ? MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1 : 0;
+  return { date: month ? make(m[3], month, m[2]) : null };
+}
+
+// Excel time cells arrive as a day fraction; CSV cells as "m:ss" or "h:mm:ss" text. Either way "1:42" typed means 1 min 42 s.
+function clockParts(v) {
+  if (typeof v === 'number') { const t = Math.round(v * 86400); return [Math.floor(t / 3600), Math.floor(t % 3600 / 60), t % 60]; }
+  const m = /^(\d{1,3}):([0-5]\d)(?::([0-5]\d))?$/.exec(String(v ?? '').trim());
+  return !m ? null : m[3] == null ? [+m[1], +m[2], 0] : [+m[1], +m[2], +m[3]];
+}
+
 export function parseTracker(buf) {
-  const wb = readWorkbook(buf);
+  const csv = buf[0] === 0x50 && buf[1] === 0x4b ? null : trackerCsv(buf.toString('utf8'));
+  const wb = csv ? { sheet: n => n === 'Question Review' ? csv.rows : null } : readWorkbook(buf);
   const rows = wb.sheet('Question Review');
   if (!rows) throw Object.assign(new Error('no "Question Review" sheet found'), { status: 400 });
-  const head = rows[0].map(h => String(h || '').toUpperCase().replace(/\s+/g, ' ').trim());
+  const head = headerNames(rows[0]);
   const col = name => head.findIndex(h => h.startsWith(name));
   const C = { n: col('#'), date: col('DATE'), source: col('SOURCE'), section: col('SECTION'), q: col('Q #'), subject: col('SUBJECT'), topic: col('TOPIC'),
     correct: col('CORRECT'), time: col('TIME'), mine: col('MY LOGIC'), key: col('AAMC / UW LOGIC') >= 0 ? col('AAMC / UW LOGIC') : col('AAMC'),
     miss: col('MISS CATEGORY'), err: col('SPECIFIC ERROR'), fix: col('ACTION'), effSource: col('EFFSOURCE'), effSection: col('EFFSECTION') };
-  for (const k of ['date', 'source', 'topic', 'correct']) if (C[k] < 0) throw Object.assign(new Error(`column "${k}" not found in Question Review`), { status: 400 });
+  for (const k of ['date', 'source', 'correct', ...(csv ? [] : ['topic'])]) if (C[k] < 0) throw Object.assign(new Error(`column "${k}" not found in Question Review`), { status: 400 });
   const out = [], skipped = [], timeWarnings = [];
-  let date = null, source = null, section = null;
+  let date = null, badDate = null, source = null, section = null;
+  const ambiguous = []; let dayFirst = null;
   const lastQ = {}, block = {};
   rows.slice(1).forEach((r, i) => {
     const rowNo = i + 2;
     if (!r || r.every(v => v == null || v === '')) return;
-    if (r[C.date] != null && r[C.date] !== '') date = typeof r[C.date] === 'number' ? serialToDate(r[C.date], wb.date1904) : clean(r[C.date]);
+    // blank date cells repeat the one above; an unreadable one is never replaced by an older date
+    if (r[C.date] != null && String(r[C.date]).trim() !== '') {
+      const d = trackerDate(r[C.date], wb.date1904);
+      date = d.date; badDate = d.date ? null : String(r[C.date]).trim().slice(0, 40);
+      if (d.ambiguous) ambiguous.push(String(r[C.date]).trim());
+      if (d.dayFirst) dayFirst ??= String(r[C.date]).trim();
+    }
     source = clean(C.effSource >= 0 ? r[C.effSource] : null) || clean(r[C.source]) || source;
     section = clean(C.effSection >= 0 ? r[C.effSection] : null) || clean(r[C.section]) || (clean(r[C.source]) ? null : section);
     const result = clean(r[C.correct])?.toUpperCase();
     if (!['Y', 'G', 'N'].includes(result)) { if (clean(r[C.topic]) || clean(r[C.subject])) skipped.push(`row ${rowNo}: no result (Y/G/N)`); return; }
+    if (badDate) { skipped.push(`row ${rowNo}: date "${badDate}" not read`); return; }
     if (!date || !source) { skipped.push(`row ${rowNo}: no date or source`); return; }
-    const q = typeof r[C.q] === 'number' ? r[C.q] : null;
+    const qCell = csv ? clean(r[C.q]) : r[C.q];
+    const q = typeof qCell === 'number' ? qCell : csv && /^\d+$/.test(qCell ?? '') ? Number(qCell) : null;
     const bk = `${source}|${date}`;
     if (q != null) { if (lastQ[bk] != null && q <= lastQ[bk]) block[bk] = (block[bk] || 1) + 1; lastQ[bk] = q; }
     const b = block[bk] || 1;
     let seconds = null;
-    if (typeof r[C.time] === 'number') {
-      const total = Math.round(r[C.time] * 86400), h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+    const clock = typeof r[C.time] === 'number' || csv ? clockParts(r[C.time]) : null;
+    if (clock) {
+      const [h, m, s] = clock;
       if (s === 0) seconds = h * 60 + m; // typed "1:42" meaning 1 min 42 s; Excel stored it as 1 h 42 min
       else timeWarnings.push(`row ${rowNo}: time ${h}:${m}:${s} not interpreted`);
     }
@@ -59,13 +106,16 @@ export function parseTracker(buf) {
   let strategies = null;
   const st = wb.sheet('Exam Strats');
   if (st) strategies = st.map(r => (r || []).map(c => c == null ? '' : String(c)).filter(Boolean).join(' ')).filter(Boolean);
-  return { rows: out, skipped, timeWarnings, strategies };
+  const dateWarnings = [];
+  if (ambiguous.length) dateWarnings.push(`${ambiguous.length} date(s) such as "${ambiguous[0]}" could also be read day-first; they were read as month/day.` +
+    (dayFirst ? ` "${dayFirst}" suggests this sheet is day-first: check the dates, or write them as YYYY-MM-DD.` : ''));
+  return { rows: out, skipped, timeWarnings, dateWarnings, strategies };
 }
 
 export function importTracker(db, buf, { vaultDir } = {}) {
   const p = parseTracker(buf);
   const rep = { graded: p.rows.length, added: 0, already_present: 0, concept_mapped: 0, topic_only: 0, unmapped: {}, misses: 0, diagnosed: 0,
-    by_source: {}, by_result: { Y: 0, G: 0, N: 0 }, categories: {}, skipped: p.skipped, time_warnings: p.timeWarnings, strategies_note: null };
+    by_source: {}, by_result: { Y: 0, G: 0, N: 0 }, categories: {}, skipped: p.skipped, time_warnings: p.timeWarnings, date_warnings: p.dateWarnings, strategies_note: null };
   tx(db, () => {
     for (const r of p.rows) {
       rep.by_source[r.source] = (rep.by_source[r.source] || 0) + 1; rep.by_result[r.result]++;

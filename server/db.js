@@ -551,6 +551,20 @@ export const MIGRATIONS = [
   DROP TABLE dup_attempt;
   CREATE UNIQUE INDEX idx_attempt_idem ON question_attempt(question_id, idem_key) WHERE idem_key IS NOT NULL;
   `,
+  // 24: sessions, generated questions and question records merge newest-wins, so a local change must move updated_at (the column exists
+  // since 2). The index finds a resubmitted form by the key the page made for it.
+  `
+  CREATE TRIGGER trg_study_session_touch AFTER UPDATE ON study_session WHEN NEW.updated_at IS OLD.updated_at BEGIN
+    UPDATE study_session SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
+  END;
+  CREATE TRIGGER trg_generated_question_touch AFTER UPDATE ON generated_question WHEN NEW.updated_at IS OLD.updated_at BEGIN
+    UPDATE generated_question SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
+  END;
+  CREATE TRIGGER trg_question_record_touch AFTER UPDATE ON question_record WHEN NEW.updated_at IS OLD.updated_at BEGIN
+    UPDATE question_record SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE rowid = NEW.rowid;
+  END;
+  CREATE INDEX idx_attempt_idem_key ON question_attempt(idem_key) WHERE idem_key IS NOT NULL;
+  `,
 ];
 
 export function openDb(file) {

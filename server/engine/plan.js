@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tx } from '../db.js';
 import { parseCommandCenter } from './planImport.js';
-import { getProfile, updateProfile, today as isoToday, awardXp, amount, countTowardQbank, isDate, examBefore } from './services.js';
+import { getProfile, updateProfile, today as isoToday, awardXp, dropXp, amount, countTowardQbank, isDate, examBefore } from './services.js';
 import { SYNC_DIR } from './sync.js';
 import { importArsenal, importStratNotes, looksLikeStratNotes } from './arsenal.js';
 
@@ -104,7 +104,8 @@ export function importProgress(db, json) {
 export function setItemDone(db, id, done) {
   const r = db.prepare("UPDATE plan_item SET done_at = CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(done ? 1 : 0, id);
   if (!r.changes) return null;
-  if (done) awardXp(db, 'mission_task', 3, `plan:${db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid}`);
+  const ref = `plan:${db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid}`;
+  if (done) awardXp(db, 'mission_task', 3, ref); else dropXp(db, ref);
   return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
 }
 

@@ -350,19 +350,28 @@ function composeNotes() {
 // same names as the app (server/engine/errorTypes.js)
 const TYPE_LABEL = { content_gap: 'Content gap', logic_reasoning: 'Logic / reasoning', passage_comprehension: 'Passage comprehension', question_comprehension: 'Question comprehension', equation_math: 'Equation / math', timing: 'Timing', carelessness: 'Carelessness' };
 async function logQuestion() {
+  const cur = q; // the page may move to another question while the request is out
+  if (cur.sending) return;
   if (q.logged) return toast('Already logged this question', 'bad');
   if (pick.result !== '1' && pick.result !== '0') return toast('Set Result (right or wrong) first', 'bad');
   if (!['1','2','3'].includes(String(pick.conf))) return toast('Pick your confidence first (Guess, Unsure or Sure)', 'bad');
   if (!q.explainOk && !q.explainSkip) { $('explain').focus(); return toast('Explain it back and get it approved first', 'bad'); }
   const c = concepts.find(x => x.label === $('concept').value);
   if ($('concept').value && !c) return toast('Pick a concept from the list', 'bad');
+  cur.sending = true; $('logq').disabled = $('skipexp').disabled = true;
   try {
-    const r = await api('/attempts', { method: 'POST', body: { source: page.source, external_id: $('qid').value.trim() || undefined, concept_id: c?.id,
+    const body = { source: page.source, external_id: $('qid').value.trim() || undefined, concept_id: c?.id,
       correct: pick.result === '1', confidence: +pick.conf, seconds: +$('secs').value || undefined,
       my_answer: pick.mine || undefined, correct_answer: pick.keyans || undefined, reasoning: composeNotes() || undefined, guessed: pick.conf === '1' ? true : undefined, stem_note: q.summary || undefined,
       question_type: $('qtype').value || undefined, answer_loc: $('aloc').value || undefined, where_note: $('wherenote').value.trim() || undefined,
-      topic_label: page.snap?.topic || undefined, section: $('subject').value.split('|')[1] || undefined } });
-    q.logged = true; $('logq').textContent = 'Logged ✓';
+      topic_label: page.snap?.topic || undefined, section: $('subject').value.split('|')[1] || undefined };
+    // one key per submit; a retry of the same thing after a failure keeps it, so it cannot be stored twice
+    const same = JSON.stringify({ ...body, seconds: undefined });
+    if (cur.sent?.same !== same) cur.sent = { same, key: crypto.randomUUID() };
+    const r = await api('/attempts', { method: 'POST', body: { ...body, idem_key: cur.sent.key } });
+    cur.logged = true;
+    if (q !== cur) return toast('Logged', 'good');
+    $('logq').textContent = 'Logged ✓';
     // a miss is typed from your own note; if the note doesn't say why, the app asks you there
     const why = r.needs_reason ? ' · needs your reason' : pick.result === '0' && r.categories?.length ? ` · ${r.categories.map(c => TYPE_LABEL[c] || c).join(', ')}` : '';
     toast(r.missed_id ? `Logged · sent to Missed Questions${why}` : 'Logged', 'good');
@@ -370,6 +379,7 @@ async function logQuestion() {
     const s = page.snap;
     if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardsMade) { showTab('card'); genCards(); } // missed: draft cards for you to pick from
   } catch (e) { toast(e.message, 'bad'); }
+  finally { cur.sending = false; $('logq').disabled = $('skipexp').disabled = false; }
 }
 // Figure images of the current page, fetched and shrunk by the service worker (memory only: never stored, never put in the context text).
 // Returns { images, failed, error } and remembers a fully successful result for this page so follow-up questions do not download again.

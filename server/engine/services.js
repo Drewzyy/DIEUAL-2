@@ -128,7 +128,12 @@ export function recordAttempt(db, b, { now = new Date() } = {}) {
   const qType = Q_TYPES.includes(b.question_type) ? b.question_type : null;
   const loc = ANSWER_LOCS.includes(b.answer_loc) ? b.answer_loc : null;
   const whereNote = typeof b.where_note === 'string' && b.where_note.trim() ? b.where_note.trim().slice(0, 400) : null;
+  if (b.idem_key != null) need(typeof b.idem_key === 'string' && /^[\w-]{8,100}$/.test(b.idem_key), 'idem_key must be 8-100 letters, digits or dashes');
+  const clientKey = b.idem_key ? `client:${b.idem_key}` : null;
   return tx(db, () => {
+    // the same submit posted again (double click, retry): hand back what it stored the first time
+    const sent = clientKey && db.prepare('SELECT id, question_id, correct FROM question_attempt WHERE idem_key=?').get(clientKey);
+    if (sent) return alreadyLogged(db, sent.question_id, sent.id, sent.correct);
     let qid;
     if (b.external_id) qid = db.prepare('SELECT id FROM question_record WHERE source=? AND external_id=?').get(b.source, String(b.external_id))?.id;
     const topic = b.concept_id ? db.prepare('SELECT topic_id FROM concept WHERE id=?').get(b.concept_id).topic_id : (b.topic_id || null);
@@ -146,15 +151,11 @@ export function recordAttempt(db, b, { now = new Date() } = {}) {
       const day = localDay(at), mine = String(b.my_answer || '');
       const prior = db.prepare("SELECT id, attempted_at FROM question_attempt WHERE question_id=? AND correct=? AND coalesce(my_answer,'')=? ORDER BY id")
         .all(qid, correct, mine).find(a => localDay(a.attempted_at) === day);
-      if (prior) {
-        const m = db.prepare('SELECT id FROM missed_review WHERE attempt_id=?').get(prior.id);
-        const categories = m ? canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(m.id).map(x => x.category)) : [];
-        return { question_id: qid, attempt_id: prior.id, missed_id: m?.id ?? null, categories, needs_reason: !correct && !categories.length, duplicate: true };
-      }
+      if (prior) return alreadyLogged(db, qid, prior.id, correct);
       idemKey = `${day}|${correct}|${mine}`;
     }
     const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,my_answer,correct_answer,reasoning,answer_loc,where_note,idem_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote, idemKey).lastInsertRowid);
+      .run(qid, at, correct, conf, b.seconds ? +b.seconds : null, b.my_answer || null, b.correct_answer || null, b.reasoning || null, loc, whereNote, clientKey ?? idemKey).lastInsertRowid);
     const q = db.prepare('SELECT q.concept_id, coalesce(q.topic_id, c.topic_id) topic_id FROM question_record q LEFT JOIN concept c ON c.id=q.concept_id WHERE q.id=?').get(qid);
     if (q.concept_id) updateConceptState(db, q.concept_id, gradeFromAttempt(correct, conf), at);
     // every attempt enters review: misses and guesses get diagnosed, correct answers get a 528 tune-up (mindset, strategy, time)
@@ -176,11 +177,22 @@ export function recordAttempt(db, b, { now = new Date() } = {}) {
   });
 }
 
+function alreadyLogged(db, questionId, attemptId, correct) {
+  const m = db.prepare('SELECT id FROM missed_review WHERE attempt_id=?').get(attemptId);
+  const categories = m ? canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(m.id).map(x => x.category)) : [];
+  return { question_id: questionId, attempt_id: attemptId, missed_id: m?.id ?? null, categories, needs_reason: !correct && !categories.length, duplicate: true };
+}
+
 function checkSeconds(v) {
   if (v != null && v !== '') need(Number.isFinite(+v) && +v >= 0 && +v <= 3600, 'seconds must be between 0 and 3600');
 }
 
-const dropXp = (db, ...refs) => { for (const r of refs) db.prepare('DELETE FROM xp_event WHERE ref=?').run(r); };
+// A ref from another device's ledger is "<ref>@<12-hex device id>". Everything that drops or counts XP works on the part before it.
+export const dropXp = (db, ...refs) => { for (const r of refs) db.prepare(`DELETE FROM xp_event WHERE ref=?1 OR (length(ref)=length(?1)+13 AND substr(ref,1,length(?1)+1)=?1||'@')`).run(r); };
+const HEX = '[0-9a-f]'.repeat(12);
+/** The ledger with each thing counted once, however many devices recorded it. */
+const XP_ONCE = `SELECT max(points) points, min(kind) kind, min(occurred_at) occurred_at FROM xp_event
+  GROUP BY coalesce(CASE WHEN ref GLOB '*@${HEX}' THEN substr(ref,1,length(ref)-13) ELSE ref END, 'row ' || id)`;
 /** Misses that only count as resolved because of this attempt go back to waiting. */
 function reopenResolvedBy(db, attemptId) {
   for (const m of db.prepare('SELECT id FROM missed_review WHERE resolved_by_attempt=?').all(attemptId)) {
@@ -322,8 +334,8 @@ export function reviewMissed(db, id, b) {
     if (b.mindset != null) db.prepare('UPDATE missed_review SET mindset=? WHERE id=?').run(String(b.mindset), id);
     if (b.guessed != null) db.prepare('UPDATE missed_review SET guessed=? WHERE id=?').run(b.guessed ? 1 : 0, id);
     for (const k of ['strategy_note', 'time_note']) if (b[k] != null) db.prepare(`UPDATE missed_review SET ${k}=? WHERE id=?`).run(String(b[k]).slice(0, 2000), id);
-    if (b.blind_review_answer != null) db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=? WHERE id=?')
-      .run(b.blind_review_answer, b.blind_review_correct == null ? null : (b.blind_review_correct ? 1 : 0), m.attempt_id);
+    if (b.blind_review_answer != null) db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=?, updated_at=? WHERE id=?')
+      .run(b.blind_review_answer, b.blind_review_correct == null ? null : (b.blind_review_correct ? 1 : 0), new Date().toISOString(), m.attempt_id);
     // the form sends the types it is showing, so only a change from them is the student picking
     if (Array.isArray(b.categories)) {
       for (const c of b.categories) need(canonCategory(c), `unknown error category ${c}`);
@@ -501,8 +513,22 @@ export function updateExam(db, id, b) {
   const next = { ...old, ...b };
   // new section scores replace the old total
   if (!('total' in b) && ['cp', 'cars', 'bb', 'ps'].some(k => k in b)) next.total = null;
-  db.prepare(`UPDATE exam SET ${EXAM_COLS.map(k => k + '=?').join(',')} WHERE id=?`).run(...examFields(db, next, id), id);
-  return db.prepare('SELECT * FROM exam WHERE id=?').get(id);
+  return tx(db, () => {
+    const vals = examFields(db, next, id);
+    db.prepare(`UPDATE exam SET ${EXAM_COLS.map(k => k + '=?').join(',')} WHERE id=?`).run(...vals, id);
+    if (moveExamXp(db, old, { taken_on: vals[0], provider: vals[1] })) awardXp(db, 'full_length', 60, examXpRef(vals[0], vals[1]));
+    return db.prepare('SELECT * FROM exam WHERE id=?').get(id);
+  });
+}
+/** Keep the sitting's XP on the sitting after an exam's date or provider changed (the row is already updated).
+ *  Returns true when the new sitting is one that has earned nothing yet because the old one keeps its XP. */
+export function moveExamXp(db, from, to) {
+  const a = examXpRef(from.taken_on, from.provider), b = examXpRef(to.taken_on, to.provider);
+  if (a === b) return false;
+  if (sameSitting(db, from.taken_on, from.provider)) return sameSitting(db, to.taken_on, to.provider) === 1;
+  db.prepare('UPDATE OR IGNORE xp_event SET ref = ?1 || substr(ref, length(?2)+1) WHERE ref=?2 OR (length(ref)=length(?2)+13 AND substr(ref,1,length(?2)+1)=?2||\'@\')').run(b, a);
+  dropXp(db, a);
+  return false;
 }
 export function deleteExam(db, id) {
   const e = db.prepare('SELECT * FROM exam WHERE id=?').get(id);
@@ -545,7 +571,7 @@ export function awardXp(db, kind, points, ref) {
   const cap = XP_DAILY_CAP[kind];
   if (cap) {
     // "today" is the same local day everywhere (today()); stored times are UTC
-    const got = db.prepare("SELECT occurred_at t, points FROM xp_event WHERE kind=? AND occurred_at >= datetime('now','-2 days')").all(kind)
+    const got = db.prepare(`SELECT occurred_at t, points FROM (${XP_ONCE}) WHERE kind=? AND occurred_at >= datetime('now','-2 days')`).all(kind)
       .filter(r => localDay(r.t) === today()).reduce((a, r) => a + r.points, 0);
     points = Math.min(points, Math.max(0, cap - got));
     if (!points) return 0;
@@ -563,7 +589,7 @@ export function streakInfo(db, now = new Date()) {
   let streak = 0; const d = new Date(now);
   if (!days.has(today(d))) d.setDate(d.getDate() - 1); // today not yet studied doesn't break streak
   while (days.has(today(d))) { streak++; d.setDate(d.getDate() - 1); }
-  const xp = db.prepare('SELECT coalesce(sum(points),0) p FROM xp_event').get().p;
+  const xp = db.prepare(`SELECT coalesce(sum(points),0) p FROM (${XP_ONCE})`).get().p;
   const level = Math.floor(Math.sqrt(xp / 50)) + 1;
   const last7 = [...Array(7)].map((_, i) => { const x = new Date(now); x.setDate(x.getDate() - (6 - i)); return { date: today(x), active: days.has(today(x)) }; });
   return { streak, xp, level, next_level_xp: 50 * level * level, last7 };
