@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, backup, ensureToken } from './db.js';
 import { seedCurriculum } from './engine/curriculum.js';
 import * as S from './engine/services.js';
-import { generateMission, getMission, setTaskDone } from './engine/missions.js';
+import { generateMission, getMission, updateTask, removeTask } from './engine/missions.js';
 import { AnkiClient, syncAnki, addCard, ankiSummary, ankiProgress, ankiDecks, recordAnkiLive, ankiLive } from './engine/anki.js';
 import { indexVault, searchVault, readNote, coverage } from './engine/vault.js';
 import { askTutor, routeModel } from './engine/tutor.js';
@@ -30,7 +30,7 @@ import { getMeta, setMeta } from './db.js';
 import { seedVault, guessConcepts } from './engine/vault.js';
 import { reoptimizePlan, getPlanSettings, setPlanSettings } from './engine/planReopt.js';
 import { buildSession } from './engine/session.js';
-import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems, COACH_DIR } from './engine/plan.js';
+import { importCommandCenter, importProgress, planToday, planSchedule, setItemDone, addPlanItem, editPlanItem, removePlanItem, reorderPlanItems, COACH_DIR, setPlanActual } from './engine/plan.js';
 import { proposePlanChanges, applyPlanChanges } from './engine/planPrompt.js';
 import { checkForUpdate, stageUpdate, installDesktopUpdate } from './engine/updater.js';
 import { importTracker } from './engine/trackerImport.js';
@@ -183,7 +183,8 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/topic/:id/link', ({ params, body }) => setTopicLink(db, params.id, body));
   on('GET', '/api/mission', () => generateMission(db));
   on('POST', '/api/mission/regenerate', () => generateMission(db, new Date(), { force: true }));
-  on('PUT', '/api/mission/task/:id', ({ params, body }) => setTaskDone(db, +params.id, !!body.done) || err(404, 'task not found'));
+  on('PUT', '/api/mission/task/:id', ({ params, body }) => updateTask(db, +params.id, body) || err(404, 'task not found'));
+  on('DELETE', '/api/mission/task/:id', ({ params }) => removeTask(db, +params.id) || err(404, 'task not found'));
   on('GET', '/api/exams', () => S.examTrajectory(db));
   on('POST', '/api/exams', ({ body }) => ({ id: S.saveExam(db, body) }));
   on('POST', '/api/sessions', ({ body }) => ({ id: S.saveSession(db, body) }));
@@ -274,6 +275,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   on('POST', '/api/plan/reoptimize', ({ body }) => reoptimizePlan(db, { dryRun: !!body.dry_run, includeDropped: !!body.include_dropped, hours: body.hours, phases: body.phases }));
   on('PUT', '/api/plan/item/:id', ({ params, body }) => {
     if ('label' in body || 'cat' in body) { if (!editPlanItem(db, +params.id, body)) return err(404, 'item not found'); }
+    if ('actual' in body) return setPlanActual(db, +params.id, body.actual) || err(404, 'item not found');
     if ('done' in body) return setItemDone(db, +params.id, !!body.done) || err(404, 'item not found');
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(+params.id) || err(404, 'item not found');
   });

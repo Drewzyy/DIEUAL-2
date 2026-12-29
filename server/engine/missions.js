@@ -1,11 +1,12 @@
 // Daily mission planner. Candidates come only from stored data; each task carries its reason.
 import { tx } from '../db.js';
-import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, sourceForProvider } from './services.js';
+import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, sourceForProvider, amount, countTowardQbank } from './services.js';
 import { takenFullLengths, plannedFullLengths, blockedDay, uworldPace, getPlanPhases } from './planReopt.js';
 import { fullLengthSlots, reviewedExamOn, reviewDates, addDays } from './calendarPlan.js';
 import { ankiSummary } from './anki.js';
 import { getArsenal, preferredResource } from './arsenal.js';
 import { mediaCandidate } from './media.js';
+import { UNTOUCHED, taskUids, ensureTaskUids } from './taskIds.js';
 
 export function buildCandidates(db, now = new Date()) {
   const p = getProfile(db), c = [];
@@ -195,43 +196,73 @@ export function retestCandidates(db, now = new Date()) {
 
 export function generateMission(db, now = new Date(), { force = false } = {}) {
   const date = today(now);
+  // a day with no generated_at only holds changes synced from another device: it still needs building
   const existing = db.prepare('SELECT * FROM daily_mission WHERE date=?').get(date);
-  if (existing && !force) return getMission(db, date);
+  if (existing?.generated_at && !force) return getMission(db, date);
   const { candidates, profile } = buildCandidates(db, now);
   const rest = profile.rest_days.includes(now.getDay());
   const daily = rest ? 0 : Math.round((profile.daily_hours || 0) * 60);
-  let budget = daily;
-  candidates.sort((a, b) => a.priority - b.priority);
-  const chosen = [];
-  for (const t of candidates) {
-    if (rest) break;
-    // a full-length is longer than a study day; anki always fits; review and UWorld-pace tasks shrink to the time left
-    if (t.minutes <= budget || (t.kind === 'full_length' && daily > 0) || (t.kind === 'anki' && daily > 0)) { chosen.push(t); budget -= t.minutes; }
-    else if (t.trim && budget >= 30) {
-      const count = t.question_count && Math.max(1, Math.floor(t.question_count * budget / t.minutes));
-      chosen.push({ ...t, minutes: budget, question_count: count, title: t.kind === 'resource' ? `UWorld: ${count} questions` : t.title }); budget = 0;
-    }
-  }
   return tx(db, () => {
-    // preserve completion state for tasks already done today when regenerating
-    const done = new Set(db.prepare('SELECT title FROM mission_task WHERE mission_date=? AND done=1').all(date).map(r => r.title));
-    db.prepare('DELETE FROM daily_mission WHERE date=?').run(date);
+    ensureTaskUids(db, date);
+    // Whatever the student touched (ticked, edited, removed, logged) stays as they left it, keeps its share of the day and is not proposed again.
+    const kept = db.prepare('SELECT uid, minutes FROM mission_task WHERE mission_date=? AND updated_at>?').all(date, UNTOUCHED);
+    const have = new Set(kept.map(k => k.uid));
+    let budget = daily - kept.reduce((a, k) => a + (k.minutes || 0), 0);
+    candidates.sort((a, b) => a.priority - b.priority);
+    const uids = taskUids(date, candidates), chosen = [];
+    for (const [i, c] of candidates.entries()) {
+      if (rest) break;
+      if (have.has(uids[i])) continue;
+      const t = { ...c, uid: uids[i] };
+      // a full-length is longer than a study day; anki always fits; review and UWorld-pace tasks shrink to the time left
+      if (t.minutes <= budget || (t.kind === 'full_length' && daily > 0) || (t.kind === 'anki' && daily > 0)) { chosen.push(t); budget -= t.minutes; }
+      else if (t.trim && budget >= 30) {
+        const count = t.question_count && Math.max(1, Math.floor(t.question_count * budget / t.minutes));
+        chosen.push({ ...t, minutes: budget, question_count: count, title: t.kind === 'resource' ? `UWorld: ${count} questions` : t.title }); budget = 0;
+      }
+    }
+    db.prepare('DELETE FROM mission_task WHERE mission_date=? AND updated_at<=?').run(date, UNTOUCHED);
     const summary = rest ? 'Rest day. Recovery is part of the plan.' : chosen.length ? `${chosen.length} tasks, ~${chosen.reduce((a, t) => a + t.minutes, 0)} min` : 'Nothing data-driven to schedule yet.';
-    db.prepare('INSERT INTO daily_mission(date,generated_at,summary) VALUES (?,?,?)').run(date, new Date().toISOString(), summary);
-    const ins = db.prepare('INSERT INTO mission_task(mission_date,kind,title,objective,reason,resource,minutes,question_count,success_criteria,concept_id,priority,done) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    for (const t of chosen) ins.run(date, t.kind, t.title, t.objective, t.reason, t.resource, t.minutes, t.question_count ?? null, t.success_criteria, t.concept_id ?? null, t.priority, done.has(t.title) ? 1 : 0);
+    db.prepare('INSERT INTO daily_mission(date,generated_at,summary) VALUES (?,?,?) ON CONFLICT(date) DO UPDATE SET generated_at=excluded.generated_at, summary=excluded.summary').run(date, new Date().toISOString(), summary);
+    const ins = db.prepare('INSERT INTO mission_task(mission_date,kind,title,objective,reason,resource,minutes,question_count,success_criteria,concept_id,priority,uid,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (const t of chosen) ins.run(date, t.kind, t.title, t.objective, t.reason, t.resource, t.minutes, t.question_count ?? null, t.success_criteria, t.concept_id ?? null, t.priority, t.uid, UNTOUCHED);
     return getMission(db, date);
   });
 }
 
 export function getMission(db, date) {
   const m = db.prepare('SELECT * FROM daily_mission WHERE date=?').get(date);
-  if (!m) return null;
-  return { ...m, tasks: db.prepare('SELECT * FROM mission_task WHERE mission_date=? ORDER BY priority, id').all(date) };
+  if (!m?.generated_at) return null;
+  return { ...m, tasks: db.prepare('SELECT * FROM mission_task WHERE mission_date=? AND removed=0 ORDER BY priority, id').all(date) };
 }
-export function setTaskDone(db, id, done) {
-  const r = db.prepare("UPDATE mission_task SET done=?, done_at=CASE WHEN ? THEN datetime('now') END WHERE id=?").run(done ? 1 : 0, done ? 1 : 0, id);
-  if (!r.changes) return null;
-  if (done) awardXp(db, 'mission_task', 5, `task:${id}`);
-  return db.prepare('SELECT * FROM mission_task WHERE id=?').get(id);
+
+/** The student's changes to a daily task: {done, removed, title, question_count, actual}. Only the given fields change. */
+export function updateTask(db, id, patch = {}) {
+  return tx(db, () => {
+    const day = db.prepare('SELECT mission_date d FROM mission_task WHERE id=?').get(id);
+    if (!day) return null;
+    ensureTaskUids(db, day.d);
+    const t = db.prepare('SELECT * FROM mission_task WHERE id=?').get(id), n = { ...t };
+    if ('removed' in patch) n.removed = patch.removed ? 1 : 0;
+    if ('title' in patch) n.title = String(patch.title ?? '').trim().slice(0, 500) || t.title;
+    if ('question_count' in patch) {
+      n.question_count = amount(patch.question_count, 'question_count');
+      // "UWorld: 40 questions" must not keep saying 40
+      if (!('title' in patch) && t.question_count != null && n.question_count != null) n.title = t.title.replace(new RegExp(`\\b${t.question_count}\\b`), n.question_count);
+    }
+    if ('actual' in patch) {
+      n.actual = amount(patch.actual);
+      // only question-bank tasks have an amount in that bank's unit
+      const bank = t.kind === 'resource' && t.question_count != null ? `${t.resource} ${n.title}` : null;
+      n.counted = countTowardQbank(db, bank, t.counted, n.actual);
+    }
+    const done = 'done' in patch ? !!patch.done : !!t.done || ('actual' in patch && n.question_count > 0 && n.actual >= n.question_count);
+    n.done_at = done ? t.done_at || new Date().toISOString().slice(0, 19).replace('T', ' ') : null;
+    db.prepare('UPDATE mission_task SET title=?, question_count=?, actual=?, counted=?, removed=?, done=?, done_at=?, updated_at=? WHERE id=?')
+      .run(n.title, n.question_count, n.actual, n.counted, n.removed, done ? 1 : 0, n.done_at, new Date().toISOString(), id);
+    if (done && !t.done) awardXp(db, 'mission_task', 5, `task:${t.uid}`);
+    return db.prepare('SELECT * FROM mission_task WHERE id=?').get(id);
+  });
 }
+export const setTaskDone = (db, id, done) => updateTask(db, id, { done });
+export const removeTask = (db, id) => updateTask(db, id, { removed: true });

@@ -500,6 +500,18 @@ export const MIGRATIONS = [
     updated_at TEXT DEFAULT (datetime('now'))
   );
   `,
+  // 20: Today's tasks can be edited, removed and given the amount actually done. mission_task.uid is the same on every device for the
+  // same generated task; updated_at stays at the epoch until the student touches the row (only touched rows sync and survive a rebuild).
+  // removed rows are kept so a deletion is not regenerated. counted = how much of `actual` was added to a question bank's done count.
+  `
+  ALTER TABLE mission_task ADD COLUMN uid TEXT;
+  ALTER TABLE mission_task ADD COLUMN updated_at TEXT;
+  ALTER TABLE mission_task ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE mission_task ADD COLUMN actual INTEGER;
+  ALTER TABLE mission_task ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE plan_item ADD COLUMN actual INTEGER;
+  ALTER TABLE plan_item ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDb(file) {

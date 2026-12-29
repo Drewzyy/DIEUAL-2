@@ -110,7 +110,7 @@ export function planContext(db, today = S.today()) {
     .map(d => ({ date: d.date, items: d.items.filter(i => !i.done).map(({ id, label, cat }) => ({ id, label, cat })) })).filter(d => d.items.length);
   const schedule = planSnapshot(db, today, 14).map(({ date, type, items }) => ({ date, type: type || undefined, items }));
   const extent = db.prepare("SELECT count(*) n, min(date) first, max(date) last FROM plan_item WHERE done_at IS NULL AND status!='dropped'").get();
-  const tasks = db.prepare('SELECT id, title, done FROM mission_task WHERE mission_date=? ORDER BY priority, id').all(today).map(t => ({ id: t.id, title: t.title, ...(t.done ? { done: true } : {}) }));
+  const tasks = db.prepare('SELECT id, title, done FROM mission_task WHERE mission_date=? AND removed=0 ORDER BY priority, id').all(today).map(t => ({ id: t.id, title: t.title, ...(t.done ? { done: true } : {}) }));
   return [`<plan today="${today}" weekday="${weekday(today)}">`, `<calendar>${calendar}</calendar>`,
     extent.n ? `<whole_plan>${extent.n} unfinished items from ${extent.first} to ${extent.last}</whole_plan>` : '',
     tasks.length ? `<daily_tasks date="${today}">${JSON.stringify(tasks)}</daily_tasks>` : '',

@@ -92,10 +92,10 @@ try {
     if (await page.evaluate(() => document.body.classList.contains('focus-mode'))) throw new Error('focus mode did not clear at time up');
     const title = (await page.locator('[data-testid=session-step] h2').innerText()).replace('✓ ', '');
     await page.click('[data-testid=session-later]');
-    const last = await page.locator('[data-testid=session-list] .sess-row .linkish').last().innerText();
+    const last = await page.locator('[data-testid=session-list] .sess-row :is(.linkish, .nchk-txt)').last().innerText();
     if (last !== title) throw new Error(`move on did not send "${title}" to the bottom (got "${last}")`);
     await page.reload(); await page.waitForSelector('[data-testid=session-list]');
-    if (await page.locator('[data-testid=session-list] .sess-row .linkish').last().innerText() !== title) throw new Error('order not kept after reload');
+    if (await page.locator('[data-testid=session-list] .sess-row :is(.linkish, .nchk-txt)').last().innerText() !== title) throw new Error('order not kept after reload');
     // Pin the element: the :not(.done) locator would re-resolve to the next row once this one is checked.
     const box = await page.locator('[data-testid=session-list] .sess-row:not(.done) input[type=checkbox]').first().elementHandle();
     await box.click(); await page.waitForSelector('.confetti');
@@ -220,6 +220,34 @@ try {
     await page.locator('.sess-row:not(.done) input[type=checkbox]').last().check();
     await page.waitForSelector('.sess-row.done');
     await page.screenshot({ path: `${shots}/03-mission.png` });
+  });
+
+  await step('daily tasks: rename, change the amount, record what was done, delete for good', async () => {
+    // an added row keeps the list on screen once the daily task is gone
+    await papi('POST', '/plan/item', { date: (await papi('GET', '/session/today')).date, label: 'Keep me' });
+    await nav(page, "Today's Session");
+    const until = async (fn, want) => { for (let i = 0; i < 50 && JSON.stringify(await fn()) !== JSON.stringify(want); i++) await page.waitForTimeout(100); assert.deepEqual(await fn(), want); };
+    const tasks = async () => (await papi('GET', '/mission')).tasks;
+    const t = (await tasks())[0], row = () => page.locator(`.sess-row[data-key="task:${t.id}"]`);
+    const task = async () => (await tasks()).find(x => x.id === t.id);
+    // a task ticked by mistake can be unticked, which makes its name editable again
+    if (t.done) { await row().locator('input[type=checkbox]').uncheck(); await until(async () => (await task()).done, 0); }
+    await row().locator('[data-testid=sess-edit]').fill('My own CARS passages'); await row().locator('[data-testid=sess-edit]').press('Enter');
+    await until(async () => (await task()).title, 'My own CARS passages');
+    await row().locator('[data-testid=amt-question_count]').fill('4'); await row().locator('[data-testid=amt-question_count]').press('Tab');
+    await until(async () => (await task()).question_count, 4);
+    await row().locator('[data-testid=amt-actual]').fill('3'); await row().locator('[data-testid=amt-actual]').press('Tab');
+    await until(async () => (await task()).actual, 3);
+    await page.reload(); await row().waitFor();
+    assert.equal(await row().locator('[data-testid=amt-actual]').inputValue(), '3');
+    await page.screenshot({ path: `${shots}/03b-daily-task.png`, fullPage: true });
+    await row().locator('.handle').click(); await page.click('.row-menu button:text-is("Delete")');
+    await until(() => row().count(), 0);
+    await page.click('#main button:text-is("Regenerate")'); await page.waitForSelector('text=Mission rebuilt');
+    await page.reload(); await page.waitForSelector('[data-testid=session-list]');
+    assert.equal(await row().count(), 0);
+    assert.ok(!(await tasks()).some(x => x.title === t.title || x.title === 'My own CARS passages'), 'the deleted task came back');
+    await papi('PUT', `/mission/task/${t.id}`, { removed: false }); // later steps expect a mission with a task in it
   });
 
   await step('import plan file: checklist, coach mood, schedule', async () => {
@@ -707,16 +735,18 @@ try {
     for (let i = 0; i < 8; i++) await page.mouse.wheel(40, 0);
     await until(titles, ['Gesture charlie', 'Gesture alpha']);
     await page.waitForTimeout(500); assert.deepEqual(await titles(), ['Gesture charlie', 'Gesture alpha']);
-    // a row that is not a plan item is hidden for today only
+    // a daily task is deleted in the database too, and undo restores it
     const mission = rows().filter({ has: page.locator('.why:has-text("Why:")') }).first();
-    const name = await mission.locator('.linkish').innerText(), count = await rows().count();
+    const work = () => rows().filter({ hasNotText: 'Break' }).count(); // breaks are recomputed around what is left
+    const key = await mission.getAttribute('data-key'), count = await work();
+    const stored = async () => (await papi('GET', '/mission')).tasks.some(t => `task:${t.id}` === key);
     await mission.locator('.handle').click();
-    assert.equal(await page.locator('.row-menu button:text-is("Edit")').count(), 0);
     await page.click('.row-menu button:text-is("Delete")');
-    await until(() => rows().count(), count - 1);
-    assert.ok((await page.evaluate(d => localStorage.getItem('sess-hidden-' + d), date)).includes('task:'), name);
+    await until(work, count - 1);
+    assert.equal(await stored(), false);
     await page.click('[data-testid=undo-toast] button');
-    await until(() => rows().count(), count);
+    await until(work, count);
+    assert.equal(await stored(), true);
     await page.click('#main [data-testid=session-start]'); // pause
     await page.screenshot({ path: `${shots}/01f-today.png`, fullPage: true });
     await page.evaluate(() => document.querySelector('#mini-stop').click());

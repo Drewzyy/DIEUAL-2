@@ -1,7 +1,7 @@
 // Guided daily session: one ordered run-through of today built from stored records only
 // (imported plan items + rollovers, adaptive mission tasks, Anki due count, open missed questions).
 // Order follows a retrieval-first day: Anki, content, timed practice, review of misses, CARS, reflection.
-import { planToday } from './plan.js';
+import { planToday, plannedCount } from './plan.js';
 import { getMission, generateMission } from './missions.js';
 import { ankiSummary } from './anki.js';
 import { dueMisses, getProfile, today } from './services.js';
@@ -39,12 +39,12 @@ export function buildSession(db, vaultDir, now = new Date()) {
     if (i.cat === 'life') continue;
     const stage = stageOf(i.cat);
     covered.add(stage);
-    steps.push(step({ key: `plan:${i.id}`, source: 'plan', ref_id: i.id, stage, title: i.label, rollover: !!i.rollover, done: !!i.done_at }));
+    steps.push(step({ key: `plan:${i.id}`, source: 'plan', ref_id: i.id, stage, title: i.label, rollover: !!i.rollover, done: !!i.done_at, planned: plannedCount(i.label), actual: i.actual }));
   }
   for (const t of mission?.tasks || []) {
     const stage = TASK_STAGE[t.kind] || 'other';
     if (covered.has(stage) && (stage === 'anki' || t.kind === 'missed_review')) continue; // plan already covers it
-    steps.push(step({ key: `task:${t.id}`, source: 'mission', ref_id: t.id, stage, title: t.title, minutes: t.minutes || STAGE_MIN[stage], reason: t.reason, done: !!t.done }));
+    steps.push(step({ key: `task:${t.id}`, source: 'mission', ref_id: t.id, stage, title: t.title, minutes: t.minutes || STAGE_MIN[stage], reason: t.reason, done: !!t.done, planned: t.question_count, actual: t.actual }));
   }
   if (!steps.some(s => s.stage === 'anki') && anki.due_today > 0)
     steps.push(step({ key: 'anki', source: 'anki', stage: 'anki', title: `Clear ${anki.due_today} due Anki reviews`, done: false }));

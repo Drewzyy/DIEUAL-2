@@ -4,10 +4,10 @@
 import crypto from 'node:crypto';
 import { tx } from '../db.js';
 import * as S from './services.js';
-import { getMission, generateMission, setTaskDone } from './missions.js';
+import { getMission, generateMission, setTaskDone, updateTask, removeTask } from './missions.js';
 import { syncAnki, addCard, ankiSummary, ankiSnapshotForTutor } from './anki.js';
 import { searchVault, readNote, writeNewNote } from './vault.js';
-import { planToday, setItemDone, itemUid } from './plan.js';
+import { planToday, setItemDone, itemUid, plannedCount, setPlanActual } from './plan.js';
 import { buildSession } from './session.js';
 import { reoptimizePlan, normalizeHours } from './planReopt.js';
 import { saveStratNote } from './arsenal.js';
@@ -118,8 +118,8 @@ const openItems = (db, from, to) => db.prepare("SELECT id,date,label,cat FROM pl
 function dropItems(db, rows, note) { const st = db.prepare(dropSql()); for (const r of rows) st.run(note, r.id); }
 const covers = (from, to, d) => (!from || from <= d) && (!to || to >= d);
 function removeOpenTasks(db, date) {
-  const rows = db.prepare('SELECT id,title FROM mission_task WHERE mission_date=? AND done=0').all(date);
-  db.prepare('DELETE FROM mission_task WHERE mission_date=? AND done=0').run(date);
+  const rows = db.prepare('SELECT id,title FROM mission_task WHERE mission_date=? AND done=0 AND removed=0').all(date);
+  for (const t of rows) removeTask(db, t.id);
   return rows;
 }
 const removedLines = (items, tasks) => [...sample(items, r => `Remove ${r.date}: ${r.label}`), ...sample(tasks, t => `Remove today's task: ${t.title}`, 5)];
@@ -168,9 +168,9 @@ export function deleteItems(db, { ids = [], task_ids = [] }) {
       dropItems(db, [it], 'removed by tutor'); removed++; lines.push(`Remove ${it.date}: ${it.label}`);
     }
     for (const id of task_ids) {
-      const t = db.prepare('SELECT title FROM mission_task WHERE id=?').get(id);
+      const t = db.prepare('SELECT title FROM mission_task WHERE id=? AND removed=0').get(id);
       if (!t) continue;
-      db.prepare('DELETE FROM mission_task WHERE id=?').run(id); tasks++; lines.push(`Remove daily task: ${t.title}`);
+      removeTask(db, id); tasks++; lines.push(`Remove daily task: ${t.title}`);
     }
     if (!removed && !tasks) throw bad('none of those ids are on the schedule');
     return { removed, tasks_removed: tasks, message: `Removed ${plural(removed, 'plan item')} and ${plural(tasks, 'daily task')}.`, lines };
@@ -184,11 +184,8 @@ export function optimizeSchedule(db, { hours } = {}, { dry = false } = {}) {
     lines: [...r.warnings, ...sample(r.drops, d => `Remove ${d.from}: ${d.label} (${d.reason})`, 10), ...sample(r.moves, m => `Move ${m.label}: ${m.from} → ${m.to}`, 10)] };
 }
 
-/** The planned amount written in a label ("Anki reviews: 150 cards", "UWorld 20 Qs"), or null. */
-export function plannedCount(label) {
-  const l = String(label || ''), m = /:\s*(\d+)\b/.exec(l) || /(\d+)\s*(?:new\s+)?(?:Qs?|questions?|passages?|cards?|reviews?)\b/i.exec(l);
-  return m ? Number(m[1]) : null;
-}
+export { plannedCount };
+
 /** Record what the student says they did. Ticks planned items only when the full amount was done; otherwise adds a finished
  *  item with the real amount. Never creates question attempts or Anki reviews: those come from question logging and Anki sync. */
 export function logWork(db, { date: day, entries }) {
@@ -200,8 +197,9 @@ export function logWork(db, { date: day, entries }) {
     for (const e of entries) {
       const text = e.count ? `${e.label}: ${e.count}${e.unit ? ' ' + e.unit : ''}` : e.label;
       if (e.task_id) {
-        const t = db.prepare('SELECT title,done,question_count FROM mission_task WHERE id=?').get(e.task_id);
+        const t = db.prepare('SELECT title,done,question_count FROM mission_task WHERE id=? AND removed=0').get(e.task_id);
         if (!t) throw bad(`no daily task ${e.task_id}`);
+        if (e.count && !e.item_id) { updateTask(db, e.task_id, { actual: e.count }); lines.push(`Record ${e.count} done on daily task: ${t.title}`); }
         if (!t.done && !(t.question_count && e.count && e.count < t.question_count)) { setTaskDone(db, e.task_id, true); ticked++; lines.push(`Check off daily task: ${t.title}`); }
       }
       let it = null;

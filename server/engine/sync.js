@@ -3,13 +3,14 @@
 // Each device reads every other device's file and merges by global uid. Because no two devices ever write the
 // same file, Obsidian Sync / OneDrive / Drive / Syncthing / git can't create edit conflicts.
 // Merge rules: attempts, sessions, XP, generated questions are immutable (union). Profile, resources, missed reviews,
-// timed question reviews, exams, plan items (ticks, moves, renames, removals): newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
+// timed question reviews, exams, plan items and daily tasks (ticks, moves, renames, removals, amounts done): newest updated_at wins. Resource deletes travel as tombstones. Concept memory state is rebuilt from all attempts.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { tx, getMeta, setMeta } from '../db.js';
 import { rebuildConceptStates } from './services.js';
+import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
 
 export const SYNC_DIR = 'MCAT Ascend Sync';
 const FORMAT = 1;
@@ -26,8 +27,10 @@ export function deviceInfo(db) {
   return { id, name: getMeta(db, 'device_name') || host };
 }
 
+const TASK = ['mission_date', 'kind', 'title', 'objective', 'reason', 'resource', 'minutes', 'question_count', 'success_criteria', 'concept_id', 'priority', 'done', 'done_at', 'updated_at', 'removed', 'actual', 'counted'];
 export function exportSnapshot(db) {
   const dev = deviceInfo(db);
+  for (const r of db.prepare('SELECT DISTINCT mission_date d FROM mission_task WHERE uid IS NULL').all()) ensureTaskUids(db, r.d);
   const all = sql => db.prepare(sql).all();
   const missed = all(`SELECT m.*, a.uid attempt_uid FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id`);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
@@ -54,7 +57,9 @@ export function exportSnapshot(db) {
       k.answer,k.explanation,k.distractor_notes FROM generated_question g LEFT JOIN generated_answer_key k ON k.question_id=g.id`),
     tombstones: all('SELECT * FROM sync_tombstone'),
     plan_days: all('SELECT * FROM plan_day'),
-    plan_items: all('SELECT uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note FROM plan_item'),
+    plan_items: all('SELECT uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note,actual,counted FROM plan_item'),
+    // only daily tasks the student changed: each device builds its own untouched ones
+    mission_tasks: db.prepare(`SELECT uid,${TASK.join(',')} FROM mission_task WHERE updated_at>?`).all(UNTOUCHED),
     gcal_events: all('SELECT key,event_id,calendar_id,date,hash,deleted,updated_at FROM gcal_event'),
     gcal_locks: all('SELECT day,device,at FROM gcal_lock'),
     // which Discord messages were already posted (key + who/when), so only one device posts each. No webhook URL, ever.
@@ -208,8 +213,8 @@ export function mergeSnapshot(db, s) {
       const l = db.prepare('SELECT updated_at, done_at, status FROM plan_item WHERE uid=?').get(it.uid);
       if (!l) {
         if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(it.date)) continue;
-        db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-          .run(it.uid, it.date, it.idx, it.label, it.cat, it.source_key, it.done_at, it.updated_at, it.status ?? 'active', it.orig_date ?? null, it.status_note ?? null);
+        db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note,actual,counted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(it.uid, it.date, it.idx, it.label, it.cat, it.source_key, it.done_at, it.updated_at, it.status ?? 'active', it.orig_date ?? null, it.status_note ?? null, it.actual ?? null, it.counted ?? 0);
         c.added++; continue;
       }
       // On equal times a tick, or a removal/move an older version merged without its status, still wins.
@@ -218,7 +223,17 @@ export function mergeSnapshot(db, s) {
       if (full) db.prepare('UPDATE plan_item SET date=?, idx=?, label=?, cat=?, status=?, orig_date=?, status_note=?, done_at=?, updated_at=? WHERE uid=?')
         .run(it.date, it.idx, it.label, it.cat, it.status, it.orig_date ?? null, it.status_note ?? null, it.done_at, it.updated_at, it.uid);
       else db.prepare('UPDATE plan_item SET done_at=?, updated_at=? WHERE uid=?').run(it.done_at, it.updated_at, it.uid);
+      if (full && it.actual !== undefined) db.prepare('UPDATE plan_item SET actual=?, counted=? WHERE uid=?').run(it.actual, it.counted ?? 0, it.uid);
       c.updated++;
+    }
+    // daily tasks: newest change wins. The question-bank count an amount added travels with the resource, so it is not added again here.
+    for (const t of s.mission_tasks || []) {
+      db.prepare('INSERT OR IGNORE INTO daily_mission(date) VALUES (?)').run(t.mission_date);
+      ensureTaskUids(db, t.mission_date);
+      const l = db.prepare('SELECT updated_at FROM mission_task WHERE uid=?').get(t.uid);
+      const v = TASK.map(k => t[k] ?? null);
+      if (!l) { db.prepare(`INSERT INTO mission_task(${TASK.join(',')},uid) VALUES (${TASK.map(() => '?').join(',')},?)`).run(...v, t.uid); c.added++; }
+      else if (newer(t.updated_at, l.updated_at)) { db.prepare(`UPDATE mission_task SET ${TASK.map(k => k + '=?').join(',')} WHERE uid=?`).run(...v, t.uid); c.updated++; }
     }
     // Google Calendar mapping: newest row wins per key (a delete is a row with deleted=1); locks: newest per day
     for (const g of s.gcal_events || []) {

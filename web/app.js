@@ -34,7 +34,7 @@ let META = { error_categories: [], sources: [] }, PROFILE = {}, CONCEPTS = [];
 // ---------- contextual help ----------
 const INFO = {
   dashboard: ['Dashboard', 'Your command center. Every number here is computed from records you logged or synced: question attempts, Anki reviews, exams, sessions. Empty cards mean no data yet, never a guess.'],
-  mission: ["Today's mission", 'Built each morning from your data: due Anki reviews, undiagnosed misses, concepts whose estimated recall has decayed, weak concepts, and resource pace. Each task states why it is there. It fits your daily hours and skips rest days. Regenerate after logging new work.'],
+  mission: ["Today's mission", 'Built each morning from your data: due Anki reviews, undiagnosed misses, concepts whose estimated recall has decayed, weak concepts, and resource pace. Each task states why it is there. It fits your daily hours and skips rest days. Regenerate after logging new work. You can rename or delete any row (the ☰ button), change its planned amount and record what you actually did; Regenerate keeps those changes. An amount on a UWorld or other question-bank row is added to that bank\'s done count.'],
   readiness: ['Score trajectory', 'Full-length scores over time with a 3-exam rolling average. A trend line is only shown after three scored exams, and it is descriptive, not a prediction.'],
   sections: ['Section accuracy', 'Share of your logged attempts answered correctly, per MCAT section. Small samples are noisy; the n shows how many attempts back each number.'],
   weakest: ['Weakest concepts', 'Concepts with at least 2 attempts, ranked by smoothed accuracy (correct+1)/(attempts+2). Smoothing stops a single attempt from reading as 0% or 100%.'],
@@ -56,7 +56,7 @@ const INFO = {
   tutor: ['AI tutor', 'Ask anything from any screen (Ctrl+/). For "Teach me" and "Why was I wrong?" it works Socratically: you try first, you get at most two hints, then the answer, the reason and one retrieval question (say "just tell me" to skip ahead). The tutor searches your vault, sees your weak concepts and error patterns, and knows which screen you are on. Simple questions go to a fast model; passage, calculation and multi-step questions escalate. Runs through Claude Code signed in with your Claude account (Settings → AI); no API key.'],
   obsidian: ['Obsidian vault', 'Markdown notes are the source of truth. Ascend keeps a local search index and re-indexes only changed files. It never overwrites an existing note.'],
   pomodoro: ['Focus timer', 'Completed focus blocks of 20+ minutes count toward your streak and study time. Interruptions are tracked so you can see focus quality.'],
-  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings and generated questions merge; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki) and checkmarks on today\'s mission.'],
+  sync: ['Sync across devices', 'Works with any free cloud folder (Google Drive, OneDrive, iCloud Drive, Dropbox); Obsidian Sync is not required. Each device writes its own file into your vault every time you change something, and reads the other devices\' files every 20 seconds. Because each file has only one writer, sync services never create conflicting copies. Logged questions, misses, exams, sessions, resources, settings generated questions, your plan and the changes you make to daily tasks merge; when the same item was edited on two devices, the most recent edit wins. Not synced: Anki data (each device syncs its own Anki).'],
   videos: ['Video Library', 'Videos, audio and reading you trust, tied to concepts. Curated rows were fetched and confirmed on the date shown (the current set is Wikipedia articles; no Khan Academy or YouTube page could be confirmed from the build environment). Rows you add are labelled "added by you" and are only called reachable after you press Check link and the fetch succeeds. Start times are whatever you type. Suggestions on the dashboard come from your weakest concepts and say why. An audio entry can get one retrieval question from the tutor, written from the concept, not from the audio.'],
   labs: ['Interactive labs', 'Three simplified teaching models that run entirely in this window: amino acid charge vs pH, Michaelis-Menten with inhibitors, and a DC circuit. They are for building intuition and checking your own calculations, not for exam-exact numbers (real pKa values shift with context, and real enzymes and circuits have more going on). Nothing you do here is stored.'],
   notifications: ['Notifications', 'The app can remind you about the morning mission, a study block, an evening check-in, Anki reviews that are due and resources about to expire. Everything is computed from your records; a reminder with nothing to say is not sent. Each reminder can go to this computer, to Discord (see the Discord card), or both. Quiet hours, a daily limit, snooze and pause are yours to set. If a reminder is ignored three days in a row it moves 30 minutes later, never past your latest time. Times are your computer\'s local time.'],
@@ -2211,11 +2211,17 @@ function rowGestures(row, handle, { onDelete, onEdit, onDrop }) {
   }, { passive: false });
 }
 
-// Rows that are not plan items cannot be deleted from the database, so "delete" hides them for that day.
+// Rows with no record behind them (Anki, breaks, reflection) cannot be deleted from the database, so "delete" hides them for that day.
 const hiddenKeys = date => { try { return JSON.parse(localStorage.getItem('sess-hidden-' + date) || '[]'); } catch { return []; } };
 const saveHidden = (date, keys) => { try { localStorage.setItem('sess-hidden-' + date, JSON.stringify(keys)); } catch {} };
 async function planRows() { const p = await api('/plan/today'); return { today: p?.today || [], all: [...(p?.today || []), ...(p?.rollovers || [])] }; }
 async function deleteStep(date, x) {
+  if (x.source === 'mission' && x.ref_id) {
+    await api('/mission/task/' + x.ref_id, { method: 'DELETE' });
+    if (SESS.key === x.key) SESS.key = null;
+    await go(current);
+    return undoToast(`Deleted: ${x.title}`, async () => { await api('/mission/task/' + x.ref_id, { method: 'PUT', body: { removed: false } }); await go(current); });
+  }
   if (x.source !== 'plan' || !x.ref_id) {
     saveHidden(date, [...new Set([...hiddenKeys(date), x.key])]);
     if (SESS.key === x.key) SESS.key = null;
@@ -2230,7 +2236,7 @@ async function deleteStep(date, x) {
   if (SESS.key === x.key) SESS.key = null;
   await go(current);
   undoToast(`Deleted: ${row.label}`, async () => {
-    const n = await api('/plan/item', { method: 'POST', body: { date: row.date, label: row.label, cat: row.cat, after: same[at - 1]?.id ?? null } });
+    const n = await api('/plan/item', { method: 'POST', body: { date: row.date, label: row.label, cat: row.cat, after: same[at - 1]?.id ?? null, from: row.id } });
     if (row.date === date) await api('/plan/reorder', { method: 'PUT', body: { date, ids: same.map(i => i.id === row.id ? n.id : i.id) } });
     if (row.done_at) await api('/plan/item/' + n.id, { method: 'PUT', body: { done: true } });
     const key = `plan:${n.id}`; // the restored item has a new id: carry its saved position and timer over
@@ -2344,24 +2350,30 @@ VIEWS.session = async () => {
     const links = (STAGE_LINKS[st.stage] || []).filter(([v]) => VIEWS[v]);
     const doneCount = s.steps.filter(x => x.done).length;
     const list = h('div', { class: 'sess-list', 'data-testid': 'session-list' }, s.steps.map((x, k) => {
-      const isPlan = x.source === 'plan' && x.ref_id;
+      const isPlan = x.source === 'plan' && x.ref_id, isTask = x.source === 'mission' && x.ref_id, editable = isPlan || isTask;
+      const url = isTask ? '/mission/task/' + x.ref_id : '/plan/item/' + x.ref_id;
+      const record = async body => { try { await api(url, { method: 'PUT', body }); go(current); } catch (er) { fail(er); } };
+      const num = (value, name, key) => h('input', { type: 'number', min: 0, step: 1, value: value ?? '', 'aria-label': name, 'data-testid': 'amt-' + key, onchange: e => record({ [key]: e.target.value === '' ? null : +e.target.value }) });
+      const amounts = !editable ? null : h('span', { class: 'amt muted' }, 'did ', num(x.actual, `Amount done for ${x.title}`, 'actual'),
+        isTask ? [' of ', num(x.planned, `Planned amount for ${x.title}`, 'question_count')] : x.planned != null ? ` of ${x.planned}` : null);
       const rename = async label => {
         const t = label.trim(); if (!t || t === x.title) return false;
-        try { await api('/plan/item/' + x.ref_id, { method: 'PUT', body: { label: t } }); x.title = t; if (SESS.tkey === x.key) SESS.title = t; return true; } catch (er) { fail(er); return false; }
+        try { await api(url, { method: 'PUT', body: isTask ? { title: t } : { label: t } }); x.title = t; if (SESS.tkey === x.key) SESS.title = t; return true; } catch (er) { fail(er); return false; }
       };
-      const text = isPlan && !x.done ? h('span', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'sess-edit',
+      const text = editable && !x.done ? h('span', { class: 'nchk-txt', contenteditable: 'true', spellcheck: 'true', 'data-testid': 'sess-edit',
         onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); addBelow(x); } else if (e.key === 'Escape') { e.target.textContent = x.title; e.target.blur(); } },
         onblur: async e => { const t = e.target.textContent.trim(); if (!t) { e.target.textContent = x.title; return; } await rename(t); } }, x.title)
         : h('button', { class: 'linkish', onclick: () => { SESS.i = k; render(); } }, x.title);
       const del = () => { persistOrder(); deleteStep(s.date, x).catch(fail); };
-      const edit = !isPlan ? null : async () => {
+      const edit = !editable ? null : async () => {
         if (!x.done) { text.focus(); const r = document.createRange(); r.selectNodeContents(text); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r); return; }
         const t = prompt('Rename item', x.title); if (t != null && await rename(t)) go(current);
       };
       const handle = h('button', { class: 'handle', title: 'Hold and drag to reorder, click for options', 'aria-label': `Options for ${x.title}` }, '☰');
       const row = h('div', { class: 'sess-row' + (k === SESS.i ? ' active' : '') + (x.done ? ' done' : ''), 'data-key': x.key },
-        h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
+        h('input', { type: 'checkbox', checked: !!x.done, disabled: !!x.done && !editable, 'aria-label': `Mark ${x.title} done`, onchange: async e => { try { if (!e.target.checked) return record({ done: false }); await finish(x, e); if (x === st) next(); else render(); } catch (er) { fail(er); } } }),
         h('div', {}, text, x.rollover ? h('div', { class: 'why' }, 'carried over') : null, x.reason ? h('div', { class: 'why' }, h('b', {}, 'Why: '), x.reason) : null),
+        amounts,
         h('span', { class: 'muted' }, `${x.minutes}m`),
         handle);
       rowGestures(row, handle, { onDelete: del, onEdit: edit, onDrop: keys => {

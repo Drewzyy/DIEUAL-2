@@ -219,6 +219,8 @@ details summary { cursor: pointer; }
 .sess-row:hover { background: color-mix(in srgb, var(--text) 4%, transparent); border-radius: 10px; }
 .sess-row > div:not(.row-menu) { flex: 1; min-width: 0; }
 .sess-row > .muted { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+.sess-row .amt { flex: none; font-size: 12px; white-space: nowrap; }
+.sess-row .amt input { width: 52px; padding: 2px 4px; font-size: 12px; }
 .sess-row .handle { flex: none; opacity: .35; cursor: grab; font-size: 13px; background: none; border: 0; color: inherit; touch-action: none; -webkit-touch-callout: none; padding: 6px 8px; }
 .sess-row:hover .handle { opacity: .7; }
 .sess-row:last-child { border-bottom: 0; }

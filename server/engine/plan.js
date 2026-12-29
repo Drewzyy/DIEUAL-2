@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tx } from '../db.js';
 import { parseCommandCenter } from './planImport.js';
-import { getProfile, updateProfile, today as isoToday, awardXp } from './services.js';
+import { getProfile, updateProfile, today as isoToday, awardXp, amount, countTowardQbank } from './services.js';
 import { SYNC_DIR } from './sync.js';
 import { importArsenal, importStratNotes, looksLikeStratNotes } from './arsenal.js';
 
@@ -28,16 +28,16 @@ const legacyKey = (label, idx) => label ? `${label.replace(/\s+/g, '_')}__${idx}
 export function loadPlan(db, plan) {
   return tx(db, () => {
     // carry every existing item's state forward; brand-new items get epoch so an import never outranks a real check/uncheck on another device
-    const keep = new Map(db.prepare('SELECT uid, done_at, updated_at FROM plan_item').all().map(r => [r.uid, r]));
+    const keep = new Map(db.prepare('SELECT uid, done_at, updated_at, actual, counted FROM plan_item').all().map(r => [r.uid, r]));
     db.exec('DELETE FROM plan_item; DELETE FROM plan_day;');
     const insD = db.prepare('INSERT INTO plan_day(date,dow,type,phase,note) VALUES (?,?,?,?,?)');
-    const insI = db.prepare("INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at) VALUES (?,?,?,?,?,?,?,coalesce(?, '1970-01-01T00:00:00.000Z'))");
+    const insI = db.prepare("INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,actual,counted) VALUES (?,?,?,?,?,?,?,coalesce(?, '1970-01-01T00:00:00.000Z'),?,?)");
     let items = 0;
     for (const d of plan.days) {
       insD.run(d.date, d.dow, d.type, d.phase, d.note);
       d.items.forEach((it, i) => {
         const uid = itemUid(d.date, i, it.label), k = keep.get(uid);
-        insI.run(uid, d.date, i, it.label, it.cat, legacyKey(d.label, i), k?.done_at ?? null, k?.updated_at ?? null);
+        insI.run(uid, d.date, i, it.label, it.cat, legacyKey(d.label, i), k?.done_at ?? null, k?.updated_at ?? null, k?.actual ?? null, k?.counted ?? 0);
         items++;
       });
     }
@@ -106,6 +106,26 @@ export function setItemDone(db, id, done) {
   if (!r.changes) return null;
   if (done) awardXp(db, 'mission_task', 3, `plan:${db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid}`);
   return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+}
+
+/** The planned amount written in a label ("Anki reviews: 150 cards", "UWorld 20 Qs"), or null. */
+export function plannedCount(label) {
+  const l = String(label || ''), m = /:\s*(\d+)\b/.exec(l) || /(\d+)\s*(?:new\s+)?(?:Qs?|questions?|passages?|cards?|reviews?)\b/i.exec(l);
+  return m ? Number(m[1]) : null;
+}
+/** Record what was actually done on a plan item (null clears it). Reaching the planned amount ticks it. */
+export function setPlanActual(db, id, value) {
+  const actual = amount(value);
+  return tx(db, () => {
+    const it = db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+    if (!it) return null;
+    const questions = it.cat === 'uworld' || it.cat === 'blocks' || /\bqs?\b|questions?/i.test(it.label);
+    const counted = countTowardQbank(db, questions ? it.label : null, it.counted, actual);
+    db.prepare("UPDATE plan_item SET actual=?, counted=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(actual, counted, id);
+    const planned = plannedCount(it.label);
+    if (planned && actual >= planned && !it.done_at) setItemDone(db, id, true);
+    return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
+  });
 }
 
 /** "Today" = the plan day matching the real date; otherwise the first day not fully done. */
@@ -178,7 +198,7 @@ export function importScores(db, scores) {
 // ---- Inline checklist editing (Today's session). Removal = status 'dropped' so history stays, like the re-optimizer.
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 const bad = m => Object.assign(new Error(m), { status: 400 });
-export function addPlanItem(db, { date, label = '', cat = null, after = null }) {
+export function addPlanItem(db, { date, label = '', cat = null, after = null, from = null }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw bad('date required');
   label = String(label).slice(0, 500);
   return tx(db, () => {
@@ -189,6 +209,11 @@ export function addPlanItem(db, { date, label = '', cat = null, after = null }) 
     else idx = (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(date)?.m ?? -1) + 1;
     const uid = itemUid(date, idx, label + '|user|' + crypto.randomBytes(6).toString('hex'));
     const r = db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW_SQL})`).run(uid, date, idx, label, cat);
+    // undoing a delete: the recorded amount moves to the new row, so it is not added to a question bank a second time
+    if (from != null && db.prepare("SELECT 1 FROM plan_item WHERE id=? AND status='dropped'").get(from)) {
+      db.prepare('UPDATE plan_item SET (actual, counted) = (SELECT actual, counted FROM plan_item WHERE id=?) WHERE id=?').run(from, r.lastInsertRowid);
+      db.prepare(`UPDATE plan_item SET actual=NULL, counted=0, updated_at=${NOW_SQL} WHERE id=?`).run(from);
+    }
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(r.lastInsertRowid);
   });
 }

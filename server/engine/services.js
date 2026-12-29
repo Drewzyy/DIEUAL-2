@@ -68,6 +68,23 @@ export function bumpResource(db, id, n) {
   db.prepare('UPDATE resource SET completed_items=? WHERE id=?').run(done, r.id);
   return done;
 }
+/** The amount actually done on a Today row, checked. null clears it. */
+export function amount(v, name = 'actual') {
+  if (v === null || v === '') return null;
+  const n = Number(v); need(Number.isInteger(n) && n >= 0 && n <= 100000, `${name} must be a whole number`);
+  return n;
+}
+/** Keep a question bank's done count in step with the amount recorded on a Today row that names it. Only question counts:
+ *  review, redo and passage work is skipped. `counted` is what this row already added; returns what it has added now. */
+export function countTowardQbank(db, text, counted, actual) {
+  const t = String(text || '').toLowerCase();
+  if (/passage|review|miss|redo|anki/.test(t)) text = null;
+  const banks = text == null ? [] : db.prepare("SELECT id,provider,completed_items FROM resource WHERE kind='qbank' AND total_items>0 ORDER BY id").all();
+  const bank = banks.find(b => b.provider && t.includes(b.provider.toLowerCase()));
+  const delta = (actual ?? 0) - counted;
+  if (!bank || !delta) return counted;
+  return counted + bumpResource(db, bank.id, delta) - bank.completed_items;
+}
 export function resourcePace(r, now = new Date()) {
   const remaining = Math.max(0, r.total_items - r.completed_items);
   const daysLeft = r.expires_on ? Math.ceil(daysBetween(today(now), r.expires_on)) : null;
