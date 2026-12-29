@@ -16,6 +16,15 @@ const oneAtATime = fn => { let busy = false; return async function (e) {
   if (busy) return; busy = true;
   try { await fn.call(this, e); } finally { busy = false; }
 }; };
+// Toggle chips: the look ('on') and aria-pressed change together.
+const setOn = (el, on) => { el.classList.toggle('on', !!on); el.setAttribute('aria-pressed', String(!!on)); };
+const chip = (on, attrs, ...kids) => h('span', { class: 'chip' + (on ? ' on' : ''), role: 'button', tabindex: 0, 'aria-pressed': String(!!on), ...attrs }, ...kids);
+// Anything that only claims to be a button gets a real button's keys.
+document.addEventListener('keydown', e => {
+  if ((e.key !== 'Enter' && e.key !== ' ') || e.ctrlKey || e.metaKey || e.altKey || !e.target.matches?.('[role=button]:not(button, a, input)')) return;
+  e.preventDefault();
+  if (!e.repeat) e.target.click();
+});
 const localToday = () => new Date().toLocaleDateString('en-CA');
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -743,7 +752,7 @@ function conceptSelect(id, value) {
 async function questionParts() {
   const gen = await api('/generated');
   const cats = new Set();
-  const catChips = h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip', role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, catLabel(c))));
+  const catChips = h('div', { class: 'chips' }, META.error_categories.map(c => chip(false, { onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); setOn(e.currentTarget, cats.has(c)); } }, catLabel(c))));
   const v = id => document.getElementById(id).value;
   let sent = null; // {body, key} of a submit not yet confirmed: sending the same thing again reuses its key
   const logForm = h('form', { onsubmit: async e => { e.preventDefault();
@@ -832,17 +841,17 @@ VIEWS.missed = async () => {
   const listEl = h('div', {});
   let kind = '';
   const kindBar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
-  for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed'], ['correct', 'Correct']]) kindBar.append(h('span', { class: 'chip' + (k === '' ? ' on' : ''), 'data-k': k, role: 'button', tabindex: 0, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
+  for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed'], ['correct', 'Correct']]) kindBar.append(chip(k === '', { 'data-k': k, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
   let curSt = '', limit = 25;
   const inTab = (i, st) => !st || (st === 'open' ? toReview(i) : i.status === st);
-  const draw = st => { if (st !== curSt) limit = 25; curSt = st; filter.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.s === st));
+  const draw = st => { if (st !== curSt) limit = 25; curSt = st; filter.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.s === st));
     listEl.querySelectorAll('[data-draft]').forEach(c => c.stashDraft());
     const match = items.filter(i => i.attempt_id === activeReview?.attempt_id || (inTab(i, st) && (!kind || i.kind === kind)));
     const shown = match.filter((i, n) => n < limit || i.attempt_id === activeReview?.attempt_id);
     listEl.replaceChildren(...shown.map(m => missedCard(m, target, due.items.find(d => d.id === m.id))),
       match.length > shown.length ? h('button', { class: 'ghost', onclick: () => { limit += 25; draw(curSt); } }, `Show more (${match.length - shown.length} left)`) : '',
       shown.length ? '' : h('div', { class: 'empty' }, items.length ? 'Nothing in this filter.' : 'Nothing to review. Misses stay here until you diagnose them or review them with "Yes". Do questions (the extension logs them for you) and they land here.')); };
-  for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(h('span', { class: 'chip', 'data-s': s, role: 'button', tabindex: 0, onclick: () => draw(s) }, `${l} (${items.filter(i => inTab(i, s)).length})`));
+  for (const [s, l] of [['open', 'To review'], ['reviewed', 'Awaiting proof'], ['resolved', 'Resolved'], ['', 'All']]) filter.append(chip(false, { 'data-s': s, onclick: () => draw(s) }, `${l} (${items.filter(i => inTab(i, s)).length})`));
   draw(items.some(toReview) ? 'open' : '');
   const fold = (title, body, open) => h('details', { class: 'card', open: !!open, style: { marginBottom: '10px' } }, h('summary', {}, h('b', {}, title)), body);
   return page('Question Analytics', 'missed', 'Your stats, and what you said on every question you logged. The extension fills these in; nothing here is typed by the app.',
@@ -875,7 +884,7 @@ function crossExam(t) {
   const body = h('div', {}), bar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
   const show = fl => {
     const p = fl ? t.full_lengths : t;
-    for (const b of bar.children) b.classList.toggle('on', (b.dataset.v === 'fl') === fl);
+    for (const b of bar.children) setOn(b, (b.dataset.v === 'fl') === fl);
     body.replaceChildren(p.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...p.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
       ...p.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, catLabel(c.category)), ...p.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total))))
       : h('div', { class: 'empty' }, fl ? 'No full-length misses logged yet. Sessions count as full lengths when their name has FL, full-length or sample test.' : 'No misses logged yet'));
@@ -912,8 +921,8 @@ function answerLog(log) {
       ...LBL.filter(([k]) => e.responses?.[k]).map(([k, l]) => h('div', { style: { marginTop: '8px' } }, h('b', {}, l), h('div', { style: { whiteSpace: 'pre-wrap' } }, e.responses[k]))),
       LBL.some(([k]) => e.responses?.[k]) ? null : h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No reasoning written for this one.'),
       attemptControls(e)));
-  const draw = f => { bar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.f === f)); const shown = log.filter(e => !f || e.result === f); listEl.replaceChildren(...shown.map(row), shown.length ? '' : h('div', { class: 'empty' }, 'Nothing in this filter.')); };
-  for (const [f, l] of [['', 'All'], ['N', 'Wrong'], ['G', 'Guessed'], ['Y', 'Correct']]) bar.append(h('span', { class: 'chip', 'data-f': f, role: 'button', tabindex: 0, onclick: () => draw(f) }, `${l} (${f ? log.filter(e => e.result === f).length : log.length})`));
+  const draw = f => { bar.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.f === f)); const shown = log.filter(e => !f || e.result === f); listEl.replaceChildren(...shown.map(row), shown.length ? '' : h('div', { class: 'empty' }, 'Nothing in this filter.')); };
+  for (const [f, l] of [['', 'All'], ['N', 'Wrong'], ['G', 'Guessed'], ['Y', 'Correct']]) bar.append(chip(false, { 'data-f': f, onclick: () => draw(f) }, `${l} (${f ? log.filter(e => e.result === f).length : log.length})`));
   draw('');
   return h('div', {}, bar, listEl);
 }
@@ -1059,7 +1068,7 @@ function missedCard(m, target, dueItem) {
     f('path_to_correct', 'What would have led me to the right answer?'),
     f('corrected_understanding', 'Corrected understanding (required)'), f('takeaway', 'One-line takeaway'),
     h('label', {}, 'Error types (required, pick all that apply)'),
-    h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip' + (cats.has(c) ? ' on' : ''), role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, catLabel(c)))),
+    h('div', { class: 'chips' }, META.error_categories.map(c => chip(cats.has(c), { onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); setOn(e.currentTarget, cats.has(c)); } }, catLabel(c)))),
     h('div', { class: 'row', style: { marginTop: '12px' } },
       h('button', { class: 'primary', 'data-save': '1', onclick: async () => {
         const b = { categories: [...cats] };
@@ -1290,7 +1299,8 @@ async function syncCard() {
     h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, `Last saved to vault: ${ago(st.last_export)}`),
     st.warning ? h('div', { class: 'bad', style: { fontSize: '12px' } }, st.warning) : null,
     st.last_error ? h('div', { class: 'bad', style: { fontSize: '12px' } }, 'Last error: ' + st.last_error) : null,
-    h('h3', {}, 'Other devices'), st.others.length ? h('table', {}, st.others.map(o => h('tr', {}, h('td', {}, o.name), h('td', { class: 'muted' }, `their last save ${ago(o.exported_at)}`), h('td', { class: 'muted' }, `merged ${ago(o.last_import)}`))))
+    h('h3', {}, 'Other devices'), st.others.length ? h('table', {}, st.others.map(o => h('tr', {}, h('td', {}, o.name, o.old_id ? h('div', { class: 'muted', 'data-testid': 'sync-old-id', style: { fontSize: '11px' } },
+      `File under this device's earlier id (${o.device}.md), not updated since the id changed`) : null), h('td', { class: 'muted' }, `their last save ${ago(o.exported_at)}`), h('td', { class: 'muted' }, `merged ${ago(o.last_import)}`))))
       : h('div', { class: 'muted' }, 'None seen yet. Install MCAT Ascend on another device and link it to this same vault.'));
 }
 
@@ -1311,7 +1321,10 @@ function vaultPathCard(current) {
 
 // ---------- Practice exams (verified generated questions only) ----------
 const fmtClock = sec => { sec = Math.max(0, Math.round(sec)); const hh = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60; return hh ? `${hh}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`; };
-let examTimer = null;
+let examTimer = null, examFlush = null;
+// A reload or closed tab must not give time back.
+addEventListener('pagehide', () => examFlush?.());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') examFlush?.(); });
 const CONF_LABELS = ['', 'guess', 'unsure', 'fairly sure', 'certain'];
 VIEWS.practice = async () => {
   clearInterval(examTimer);
@@ -1339,8 +1352,8 @@ VIEWS.practice = async () => {
   const pool = () => av.concepts.filter(c => (!sec.value || c.section === sec.value) && (!picked.size || picked.has(c.concept_id)));
   const refresh = () => {
     for (const id of [...picked]) if (!av.concepts.find(c => c.concept_id === id && (!sec.value || c.section === sec.value))) picked.delete(id);
-    chipBox.replaceChildren(...av.concepts.filter(c => !sec.value || c.section === sec.value).map(c => h('span', { class: 'chip' + (picked.has(c.concept_id) ? ' on' : ''), role: 'button', tabindex: 0,
-      onclick: () => { picked.has(c.concept_id) ? picked.delete(c.concept_id) : picked.add(c.concept_id); refresh(); } }, `${c.name} (${c.n})`)));
+    chipBox.replaceChildren(...av.concepts.filter(c => !sec.value || c.section === sec.value).map(c => chip(picked.has(c.concept_id), { 'data-id': c.concept_id,
+      onclick: () => { picked.has(c.concept_id) ? picked.delete(c.concept_id) : picked.add(c.concept_id); refresh(); chipBox.querySelector(`[data-id="${c.concept_id}"]`)?.focus(); } }, `${c.name} (${c.n})`)));
     const have = pool().reduce((a, c) => a + c.n, 0), n = Math.min(Math.max(1, +count.value || 1), have);
     const perQ = sec.value === 'CARS' ? av.pace.cars_sec_per_q : av.pace.science_sec_per_q;
     info2.textContent = `${have} verified question${have === 1 ? '' : 's'} match.${+count.value > have ? ` Your set will have ${have}.` : ''} ${timed.value === '1' ? `Time limit about ${fmtClock(n * perQ)} (${sec.value === 'CARS' ? '90 min per 53' : '95 min per 59'} questions, scaled).` : 'No clock; time per question is still recorded.'}`;
@@ -1358,28 +1371,45 @@ VIEWS.practice = async () => {
 
 function examRun(set) {
   clearInterval(examTimer);
-  const items = set.items; let cur = Math.max(0, items.findIndex(i => i.choice == null));
+  const items = set.items; let cur = items[set.current_idx] ? set.current_idx : Math.max(0, items.findIndex(i => i.choice == null)), viewed = null;
   const main = $('#main');
   const elapsed = () => items.reduce((a, i) => a + i.seconds, 0);
   const remaining = () => set.timed ? set.time_limit_sec - elapsed() : null;
   const timerEl = h('span', { class: 'ex-timer', id: 'ex-timer', role: 'timer', 'aria-label': 'Time' });
   const paintTimer = () => { const r = remaining(); timerEl.textContent = set.timed ? fmtClock(r) : fmtClock(elapsed()); timerEl.classList.toggle('low', set.timed && r <= Math.min(300, set.time_limit_sec * 0.1)); };
-  const save = (i, patch = {}) => api(`/exam-sets/${set.id}/items/${i.idx}`, { method: 'PUT', body: { ...patch, seconds: i.seconds } }).catch(fail);
+  const put = (i, patch = {}, opts = {}) => api(`/exam-sets/${set.id}/items/${i.idx}`, { ...opts, method: 'PUT', body: { ...patch, seconds: i.seconds } });
+  const save = (i, patch) => put(i, patch).then(async r => {
+    if (!r?.time_up || done) return; // the engine scored the set because the limit had passed
+    done = true; clearInterval(examTimer); toast(r.error);
+    const full = await api('/exam-sets/' + set.id);
+    if (document.body.contains(timerEl)) examReview(full);
+  }).catch(fail);
   const body = h('div', {});
   let last = Date.now(), done = false;
   const tick = () => {
     if (done) return;
     if (!document.body.contains(timerEl)) { clearInterval(examTimer); save(items[cur]); return; } // navigated away: keep what was spent
     const d = Math.floor((Date.now() - last) / 1000); if (d < 1) return; last += d * 1000;
-    items[cur].seconds += d; paintTimer();
+    items[cur].seconds += set.timed ? Math.min(d, Math.max(0, remaining())) : d; paintTimer();
     if (items[cur].seconds % 15 < d) save(items[cur]);
     if (set.timed && remaining() <= 0) { toast('Time is up. Scoring your set.'); finish(); }
   };
   examTimer = setInterval(tick, 500);
+  examFlush = () => {
+    if (done || !document.body.contains(timerEl)) return;
+    tick();
+    if (!done) put(items[cur], {}, { keepalive: true }).catch(() => {});
+  };
   async function finish() {
     if (done) return; done = true; clearInterval(examTimer);
-    try { await save(items[cur]); examReview(await api(`/exam-sets/${set.id}/finish`, { method: 'POST', body: { elapsed_sec: elapsed() } }), { justFinished: true }); }
-    catch (e) { done = false; examTimer = setInterval(tick, 500); fail(e); }
+    try {
+      await put(items[cur]).catch(() => {});
+      examReview(await api(`/exam-sets/${set.id}/finish`, { method: 'POST', body: { elapsed_sec: elapsed() } }), { justFinished: true });
+    } catch (e) {
+      const full = await api('/exam-sets/' + set.id).catch(() => null);
+      if (full?.status === 'finished') return examReview(full, { justFinished: true });
+      done = false; examTimer = setInterval(tick, 500); fail(e);
+    }
   }
   function confirmFinish() {
     const un = items.filter(i => i.choice == null).length, fl = items.filter(i => i.flagged).length, nc = items.filter(i => i.choice != null && !i.confidence).length;
@@ -1407,6 +1437,7 @@ function examRun(set) {
   }
   function draw() {
     const it = items[cur];
+    if (cur !== viewed) { viewed = cur; save(it, { viewing: true }); }
     const choices = Object.entries(it.choices).map(([k, t]) => {
       const struck = it.struck.includes(k);
       return h('div', { class: 'ex-choice' + (it.choice === k ? ' sel' : '') + (struck ? ' struck' : ''), 'data-k': k },
@@ -1433,6 +1464,7 @@ function examRun(set) {
   main.replaceChildren(h('div', { class: 'ex-bar' }, h('div', {}, h('b', {}, set.title), h('div', { class: 'muted', style: { fontSize: '12px' } }, set.timed ? 'Timed set. The clock counts only while this screen is open.' : 'Untimed set')),
     h('div', { class: 'row' }, timerEl, h('button', { id: 'ex-finish', onclick: confirmFinish }, 'Finish'))), body);
   draw();
+  if (set.timed && remaining() <= 0) { toast('Time is up. Scoring your set.'); finish(); }
 }
 
 function examReview(set, { justFinished = false } = {}) {
@@ -1473,7 +1505,7 @@ VIEWS.reports = async () => {
   const r = await api('/report?period=' + reportPeriod);
   const q = r.questions, rng = (a, b) => `${fmtDate(a)} – ${fmtDate(b)}`;
   const note = t => t ? h('p', { class: 'muted', style: { fontSize: '12.5px' } }, t) : null;
-  const toggle = h('div', { class: 'chips' }, [['week', 'Last 7 days'], ['month', 'Last 30 days']].map(([k, l]) => h('span', { class: 'chip' + (reportPeriod === k ? ' on' : ''), role: 'button', tabindex: 0, 'data-p': k, onclick: () => { reportPeriod = k; go('reports'); } }, l)));
+  const toggle = h('div', { class: 'chips' }, [['week', 'Last 7 days'], ['month', 'Last 30 days']].map(([k, l]) => chip(reportPeriod === k, { 'data-p': k, onclick: () => { reportPeriod = k; go('reports'); } }, l)));
   const stat = (big, label, sub) => h('div', { class: 'card c3' }, h('div', { class: 'stat' }, big), h('div', { class: 'muted' }, label), sub ? h('div', { style: { fontSize: '12.5px', marginTop: '4px' } }, sub) : null);
   const weeks = q.weekly.filter(w => w.n > 0);
   const concList = (title, rows, empty) => h('div', { class: 'card c4' }, h('h2', {}, title), rows.length ? rows.map(c => h('div', { style: { margin: '8px 0' } },
@@ -1595,7 +1627,7 @@ VIEWS.videos = async () => {
       h('a', { href: r.open_url, target: '_blank', rel: 'noopener noreferrer' }, r.title), h('div', { class: 'muted', style: { fontSize: '12px' } }, r.reason)))) : null,
     h('div', { class: 'card', style: { marginBottom: '16px' } }, h('h2', {}, 'Add your own'), form,
       h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, 'Videos, podcasts and lectures you found yourself. The app does not fetch them until you press Check link.')),
-    h('div', { class: 'card' }, h('div', { class: 'chips', style: { marginBottom: '8px' } }, ['all', 'video', 'audio', 'reading'].map(k => h('span', { class: 'chip' + (mediaFilter === k ? ' on' : ''), role: 'button', tabindex: 0, onclick: () => { mediaFilter = k; go('videos'); } }, k === 'all' ? 'All' : MEDIA_KINDS[k]))),
+    h('div', { class: 'card' }, h('div', { class: 'chips', style: { marginBottom: '8px' } }, ['all', 'video', 'audio', 'reading'].map(k => chip(mediaFilter === k, { onclick: () => { mediaFilter = k; go('videos'); } }, k === 'all' ? 'All' : MEDIA_KINDS[k]))),
       items.length ? items.map(row) : h('div', { class: 'empty' }, mediaFilter === 'video' ? 'No videos yet. No video link could be confirmed while building the app, so none are listed. Add ones you trust above.' : 'Nothing here yet.'),
       h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '8px' } }, d.note)));
 };
@@ -1709,7 +1741,7 @@ function labCkt() {
 VIEWS.labs = async () => {
   const tabs = [['aa', 'Amino acid charge vs pH', labAA], ['kin', 'Enzyme kinetics and inhibitors', labKin], ['ckt', 'DC circuit', labCkt]];
   const body = h('div', { class: 'card' });
-  const show = () => { body.replaceChildren(h('div', { class: 'chips', style: { marginBottom: '10px' } }, tabs.map(([k, t]) => h('span', { class: 'chip' + (labState.tab === k ? ' on' : ''), role: 'button', tabindex: 0, 'data-lab-tab': k, onclick: () => { labState.tab = k; show(); } }, t))),
+  const show = () => { body.replaceChildren(h('div', { class: 'chips', style: { marginBottom: '10px' } }, tabs.map(([k, t]) => chip(labState.tab === k, { 'data-lab-tab': k, onclick: () => { labState.tab = k; show(); body.querySelector(`[data-lab-tab="${k}"]`)?.focus(); } }, t))),
     h('div', { class: 'tag', style: { marginBottom: '8px' } }, 'Simplified teaching model'), tabs.find(t => t[0] === labState.tab)[2]()); };
   show();
   return page('Labs', 'labs', 'Move the sliders and numbers and watch the curves. Each lab is a simplified model for building intuition, with its assumptions listed underneath.', body);
@@ -1855,10 +1887,10 @@ VIEWS.settings = async () => {
     h('summary', {}, h('b', {}, title), h('span', { class: 'muted small' }, hint)), h('div', { class: 'grid' }, ...cards));
   return page('Settings', null, null, h('div', { class: 'grid' },
     h('div', { class: 'card c6' }, h('h2', {}, 'Profile'), h('div', { class: 'form' }, field('name', 'Name'), field('exam_date', 'Exam date', 'date'), field('target_score', 'Target score', 'number', { min: 472, max: 528 }), field('daily_hours', 'Study hours / day', 'number', { min: 0, max: 16, step: 0.5 })),
-      h('label', {}, 'Rest days'), h('div', { class: 'chips' }, 'Sun Mon Tue Wed Thu Fri Sat'.split(' ').map((d, i) => h('span', { class: 'chip' + (days.has(i) ? ' on' : ''), role: 'button', tabindex: 0, onclick: e => { days.has(i) ? days.delete(i) : days.add(i); e.target.classList.toggle('on'); } }, d))),
+      h('label', {}, 'Rest days'), h('div', { class: 'chips' }, 'Sun Mon Tue Wed Thu Fri Sat'.split(' ').map((d, i) => chip(days.has(i), { onclick: e => { days.has(i) ? days.delete(i) : days.add(i); setOn(e.currentTarget, days.has(i)); } }, d))),
       h('button', { class: 'primary', style: { marginTop: '12px' }, onclick: () => save({ name: val('s-name'), exam_date: val('s-exam_date'), target_score: val('s-target_score') || null, daily_hours: +val('s-daily_hours') || 0, rest_days: [...days] }) }, 'Save profile')),
     h('div', { class: 'card c6' }, h('h2', {}, 'Appearance'), h('label', {}, 'Theme'),
-      h('div', { class: 'chips' }, ['system', 'light', 'dark'].map(t => h('span', { class: 'chip' + (p.theme === t ? ' on' : ''), role: 'button', tabindex: 0, onclick: () => save({ theme: t }).then(() => go('settings')) }, t))),
+      h('div', { class: 'chips' }, ['system', 'light', 'dark'].map(t => chip(p.theme === t, { onclick: () => save({ theme: t }).then(() => go('settings')) }, t))),
       h('label', { for: 's-accent' }, 'Accent'), h('input', { id: 's-accent', type: 'color', value: p.accent, style: { width: '60px', padding: '2px' }, onchange: e => save({ accent: e.target.value }) }),
       h('h3', {}, 'Coach'), field('coach_name', 'Coach name'),
       h('label', {}, 'Coach image (PNG/JPG, under 2 MB)'), h('input', { type: 'file', accept: 'image/png,image/jpeg', onchange: e => { const f = e.target.files[0]; if (!f) return; if (f.size > 2_000_000) return toast('Image too large');
@@ -2196,6 +2228,21 @@ function applyTheme() {
 // list edits, re-renders and page changes never stop it. SESS.key is the step being viewed, SESS.tkey the step being timed.
 const SESS = { i: 0, mute: false, key: null, draft: {}, tkey: null, title: '', total: 0, endsAt: null, pausedLeft: null, over: false, started: null, paint: null };
 window.SESS = SESS; // exposed for e2e
+// The timer is kept in localStorage so a reload does not lose it. A paused or expired one older than 12 hours is dropped.
+const TIMER_KEY = 'sess-timer', TIMER_FIELDS = ['tkey', 'title', 'total', 'endsAt', 'pausedLeft', 'over', 'started'];
+let timerSaved = null;
+function persistTimer() {
+  const now = SESS.tkey ? JSON.stringify(Object.fromEntries(TIMER_FIELDS.map(k => [k, SESS[k]]))) : null;
+  if (now === timerSaved) return; // an idle second tab never writes over the one running a timer
+  timerSaved = now;
+  try { now ? localStorage.setItem(TIMER_KEY, now) : localStorage.removeItem(TIMER_KEY); } catch {}
+}
+try {
+  const o = JSON.parse(localStorage.getItem(TIMER_KEY));
+  if (o?.tkey && (o.endsAt > Date.now() || Date.now() - Date.parse(o.started) < 12 * 3600e3)) { for (const k of TIMER_FIELDS) SESS[k] = o[k]; SESS.key = o.tkey; persistTimer(); }
+  else localStorage.removeItem(TIMER_KEY);
+} catch {}
+addEventListener('pagehide', persistTimer);
 const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
 const sessLeft = () => SESS.endsAt ? Math.max(0, Math.ceil((SESS.endsAt - Date.now()) / 1000)) : SESS.pausedLeft || 0;
 function startTimer(st, total, left = total) {
@@ -2203,7 +2250,7 @@ function startTimer(st, total, left = total) {
   Object.assign(SESS, { tkey: st.key, title: st.title, total, endsAt: Date.now() + left * 1000, pausedLeft: null, over: false });
   SESS.started ||= new Date().toISOString();
 }
-function clearTimer() { Object.assign(SESS, { tkey: null, title: '', total: 0, endsAt: null, pausedLeft: null, over: false, started: null }); setFocus(false); updateMini(); }
+function clearTimer() { Object.assign(SESS, { tkey: null, title: '', total: 0, endsAt: null, pausedLeft: null, over: false, started: null }); persistTimer(); setFocus(false); updateMini(); }
 function updateMini() {
   const el = $('#mini-timer'); if (!el) return;
   el.hidden = !SESS.tkey || (current === 'session' && SESS.key === SESS.tkey);
@@ -2217,7 +2264,7 @@ function sessTick() {
     if (current !== 'session') toast(`Time: ${SESS.title}`);
     speak('Time. Finished, keep going, or move on?');
   }
-  SESS.paint?.(); updateMini();
+  persistTimer(); SESS.paint?.(); updateMini();
 }
 setInterval(sessTick, 250);
 $('#mini-open').onclick = e => { e.preventDefault(); SESS.key = SESS.tkey; go('session'); };
@@ -2423,7 +2470,7 @@ VIEWS.session = async () => {
   const weekErrors = await weekErrorsCard();
   if (!s.steps.length) { SESS.paint = null; SESS.key = null; }
   if (!s.steps.length) return page("Today's session", null, 'Nothing scheduled today. Add items below or import a plan in Plan Re-optimizer.', weekErrors, ...checklist);
-  if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
+  if (SESS.date !== s.date) { SESS.date = s.date; SESS.key = s.steps.some(x => x.key === SESS.tkey) ? SESS.tkey : null; SESS.i = Math.max(0, s.steps.findIndex(x => !x.done)); }
   if (SESS.key) { const k = s.steps.findIndex(x => x.key === SESS.key); if (k >= 0) SESS.i = k; }
   SESS.i = Math.max(0, Math.min(SESS.i, s.steps.length - 1));
   const wrap = h('div', {});

@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "mcat-ascend-desktop"
-version = "0.15.76"
+version = "0.15.77"
 dependencies = [
  "serde_json",
  "tauri",

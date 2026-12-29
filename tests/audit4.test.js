@@ -173,27 +173,46 @@ test('migration 25 re-keys only the numbered records it can attribute', async ()
   assert.notEqual(row(own).updated_at, stamped, 'the touch trigger is back');
 });
 
-test('ids an older build rotated away from are recognised as our own, once', () => {
-  const host = os.hostname(), db = dev();
-  const old = 'aaaaaaaaaaaa', older = 'bbbbbbbbbbbb', other = 'cccccccccccc';
-  setMeta(db, 'device_host', 'Previous-Name');
-  const add = db.prepare('INSERT INTO sync_device(device,name) VALUES (?,?)');
-  add.run(old, host); add.run(older, 'previous-name'); add.run(other, 'Some laptop');
-  db.prepare("INSERT INTO xp_event(occurred_at,kind,points,ref) VALUES ('2026-11-01','k',4,?)").run(`old-attempt:7@${old}`);
-  deviceInfo(db);
-  assert.deepEqual(JSON.parse(getMeta(db, 'device_ids')).filter(i => i !== deviceInfo(db).id).sort(), [old, older]);
-  assert.deepEqual(syncStatus(db, null).others.map(o => o.device), [other]);
-  assert.equal(n(db, "SELECT count(*) n FROM xp_event"), 0);
-  add.run('dddddddddddd', host); // a later device of the same name is a real one
-  deviceInfo(db);
-  assert.ok(!getMeta(db, 'device_ids').includes('dddddddddddd'));
+test('two devices both named MacBook stay two devices: a name never makes a file ours', () => {
+  const v = tmp('v-'), mine = dev(), other = dev();
+  for (const db of [mine, other]) setMeta(db, 'device_name', 'MacBook');
+  setMeta(mine, 'device_host', 'MacBook'); // left by an older build
+  const id = deviceInfo(other).id;
+  mine.prepare('INSERT INTO sync_device(device,name) VALUES (?,?)').run(id, 'MacBook');
+  mine.prepare("INSERT INTO xp_event(occurred_at,kind,points,ref) VALUES ('2026-11-01','k',4,?)").run(`old-attempt:7@${id}`);
+  deviceInfo(mine);
+  assert.ok(!getMeta(mine, 'device_ids').includes(id));
+  assert.equal(n(mine, 'SELECT count(*) n FROM sync_device WHERE device=?', id), 1);
+  assert.equal(n(mine, 'SELECT count(*) n FROM xp_event'), 1);
+  log(other, 'o1'); writeSyncFile(other, v); sync(mine, v);
+  assert.equal(has(mine, 'o1'), 1);
+  assert.deepEqual(syncStatus(mine, v).others.map(o => o.device), [id]);
 });
 
-test('a folder no older build rotated keeps a same-named device as another device', () => {
-  const db = dev();
-  db.prepare('INSERT INTO sync_device(device,name) VALUES (?,?)').run('aaaaaaaaaaaa', os.hostname());
-  deviceInfo(db);
-  assert.equal(syncStatus(db, null).others.length, 1);
+test('a file carrying a nonce we wrote is ours even when its id is not on record', () => {
+  const v = tmp('v-'), a = dev();
+  log(a, 'a1'); writeSyncFile(a, v);
+  const old = deviceInfo(a).id;
+  setMeta(a, 'device_id', 'eeeeeeeeeeee'); setMeta(a, 'device_ids', '[]');
+  a.prepare('INSERT INTO sync_device(device,name) VALUES (?,?)').run(old, 'x');
+  assert.deepEqual(importSyncFiles(a, v, { force: true }), []);
+  assert.ok(getMeta(a, 'device_ids').includes(old));
+  assert.deepEqual(syncStatus(a, v).others, []);
+});
+
+test('after our id changes, a file left under the old id is labelled until something writes it again', () => {
+  const v = tmp('v-'), a = dev();
+  writeSyncFile(a, v);
+  const old = deviceInfo(a).id, file = fileOf(a, v);
+  setMeta(a, 'sync_nonces', '[]'); // a restored backup no longer knows what it wrote
+  sync(a, v);
+  const now = deviceInfo(a).id;
+  assert.notEqual(now, old);
+  assert.deepEqual(syncStatus(a, v).others.map(o => [o.device, o.old_id]), [[old, true]]);
+  const later = new Date(Date.now() + 60000).toISOString();
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/"exported_at":"[^"]+"/, `"exported_at":"${later}"`));
+  importSyncFiles(a, v, { force: true });
+  assert.deepEqual(syncStatus(a, v).others.map(o => [o.device, o.old_id]), [[old, undefined]]);
 });
 
 test('an unreadable entry is reported and the other files still import', () => {
@@ -208,15 +227,13 @@ test('an unreadable entry is reported and the other files still import', () => {
   assert.throws(() => writeSyncFile(b, v));
 });
 
-test('an id seeded by name that turns out to be another device is imported once it writes a nonce', () => {
+test('an id an earlier build wrongly recorded as ours is imported once that device writes a nonce', () => {
   const v = tmp('v-'), mine = dev(), other = dev();
-  for (const db of [mine, other]) setMeta(db, 'device_name', 'Desk');
-  setMeta(mine, 'device_host', 'x');
   const id = deviceInfo(other).id;
-  mine.prepare('INSERT INTO sync_device(device,name) VALUES (?,?)').run(id, 'Desk');
+  deviceInfo(mine);
+  setMeta(mine, 'device_ids', JSON.stringify([...JSON.parse(getMeta(mine, 'device_ids')), id]));
   log(other, 'o1'); writeSyncFile(other, v);
   importSyncFiles(mine, v, { force: true });
-  assert.ok(getMeta(mine, 'device_ids').includes(id), 'seeded as ours');
   assert.equal(has(mine, 'o1'), 1);
   assert.deepEqual(syncStatus(mine, v).others.map(o => o.device), [id]);
 });

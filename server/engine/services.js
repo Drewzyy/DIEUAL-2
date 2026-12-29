@@ -559,6 +559,9 @@ export function examTrajectory(db) {
 // ---------- sessions, xp, streaks ----------
 export function saveSession(db, b) {
   need(b.started_at, 'started_at required');
+  // the same block sent twice (a timer restored after a reload, or two tabs) is one session
+  const dup = db.prepare('SELECT id FROM study_session WHERE started_at=? AND kind=? AND task IS ?').get(b.started_at, b.kind || 'focus', b.task || null);
+  if (dup) return dup.id;
   const id = Number(db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed) VALUES (?,?,?,?,?,?,?)')
     .run(b.started_at, b.ended_at || null, b.kind || 'focus', b.task || null, b.planned_minutes || null, b.interruptions || 0, b.completed ? 1 : 0).lastInsertRowid);
   const mins = b.ended_at ? (new Date(b.ended_at) - new Date(b.started_at)) / 60000 : 0;

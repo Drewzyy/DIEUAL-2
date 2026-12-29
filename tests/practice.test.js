@@ -65,7 +65,7 @@ test('autosave validates, then finish records attempts through recordAttempt; mi
   for (const [gid, [choice, confidence, seconds]] of Object.entries(ans)) PX.saveItem(db, set.id, byGen[gid], { choice, confidence, seconds });
   PX.saveItem(db, set.id, byGen[q[0]], { flagged: true, struck: ['B', 'D', 'X'], highlights: [[0, 5], [3, 999], [-1, 2]] });
   const mid = PX.getSet(db, set.id);
-  assert.deepEqual(mid.items[byGen[q[0]]].struck, ['B', 'D']); assert.deepEqual(mid.items[byGen[q[0]]].highlights, [[0, 5]]);
+  assert.deepEqual(mid.items[byGen[q[0]]].struck, ['B', 'D']); assert.deepEqual(mid.items[byGen[q[0]]].highlights, [[0, 22]]); // clamped to the passage and merged
   assert.equal(db.prepare('SELECT count(*) n FROM question_attempt').get().n, 0, 'nothing recorded until finish');
   const done = PX.finishSet(db, set.id, { elapsed_sec: 200 });
   assert.equal(done.status, 'finished'); assert.equal(done.summary.correct, 2); assert.equal(done.summary.unanswered, 1);
@@ -93,4 +93,59 @@ test('abandon removes an in-progress set and its items', () => {
   assert.equal(PX.abandonSet(db, set.id).deleted, 1);
   assert.equal(db.prepare('SELECT count(*) n FROM exam_set_item').get().n, 0);
   assert.equal(PX.getSet(db, set.id), null);
+});
+
+const limited = () => {
+  const db = fresh();
+  for (let i = 0; i < 2; i++) addQ(db, 'enzyme-inhibition', { passage: 'Alpha beta gamma delta' });
+  const set = PX.buildSet(db, { count: 2, timed: true }, { rng: () => 0.5 });
+  return { db, set, limit: set.time_limit_sec, row: i => db.prepare('SELECT choice, seconds FROM exam_set_item WHERE set_id=? AND idx=?').get(set.id, i) };
+};
+
+test('time spent is clamped to the limit and never goes back down', () => {
+  const { db, set, limit, row } = limited();
+  PX.saveItem(db, set.id, 0, { seconds: 50 });
+  PX.saveItem(db, set.id, 0, { seconds: 20 }); // a late save
+  assert.equal(row(0).seconds, 50);
+  PX.saveItem(db, set.id, 1, { choice: 'A', seconds: 99999 });
+  assert.equal(row(1).seconds, limit - 50);
+  assert.equal(row(1).choice, 'A', 'the save that reaches the limit still counts');
+  assert.equal(PX.finishSet(db, set.id, { elapsed_sec: limit + 500 }).elapsed_sec, limit);
+});
+
+test('after the limit a seconds-only save is harmless, and an answer change is refused and scores the set', () => {
+  const { db, set, limit, row } = limited();
+  PX.saveItem(db, set.id, 0, { choice: 'A', seconds: limit });
+  assert.deepEqual(PX.saveItem(db, set.id, 0, { seconds: limit + 3, viewing: true }), { ok: true });
+  assert.equal(PX.getSet(db, set.id).status, 'in_progress');
+  const r = PX.saveItem(db, set.id, 1, { choice: 'B' });
+  assert.equal(r.ok, false); assert.equal(r.time_up, true);
+  const done = PX.getSet(db, set.id);
+  assert.equal(done.status, 'finished'); assert.equal(row(1).choice, null); assert.equal(done.score_correct, 1);
+});
+
+test('a resumed set knows which question was last on screen', () => {
+  const { db, set } = limited();
+  assert.equal(PX.getSet(db, set.id).current_idx, undefined);
+  PX.saveItem(db, set.id, 1, { viewing: true });
+  PX.saveItem(db, set.id, 0, { flagged: true }); // a save that is not a view change leaves it
+  assert.equal(PX.getSet(db, set.id).current_idx, 1);
+  PX.abandonSet(db, set.id);
+  assert.equal(db.prepare("SELECT count(*) n FROM app_meta WHERE key LIKE 'exam_cur_%'").get().n, 0);
+});
+
+test('highlights are sorted, merged, clamped to the passage, and malformed ones dropped', () => {
+  const { db, set } = limited();
+  PX.saveItem(db, set.id, 0, { highlights: [[10, 14], [2, 5], [4, 8], [8, 9], [20, 500], [6, 6], [9, 3], null, ['1', 2], [NaN, 4], [-7, -1], 5] });
+  assert.deepEqual(PX.getSet(db, set.id).items[0].highlights, [[2, 9], [10, 14], [20, 22]]);
+  assert.throws(() => PX.saveItem(db, set.id, 0, { highlights: 'x' }), /list/);
+});
+
+test('the same focus block posted twice is recorded once', () => {
+  const db = fresh();
+  const b = { started_at: '2026-11-01T10:00:00.000Z', ended_at: '2026-11-01T10:30:00.000Z', task: 'CARS', completed: true };
+  assert.equal(S.saveSession(db, b), S.saveSession(db, { ...b, ended_at: '2026-11-01T10:31:00.000Z' }));
+  S.saveSession(db, { ...b, started_at: '2026-11-01T11:00:00.000Z', ended_at: '2026-11-01T11:30:00.000Z' });
+  assert.equal(db.prepare('SELECT count(*) n FROM study_session').get().n, 2);
+  assert.equal(db.prepare("SELECT count(*) n FROM xp_event WHERE kind='focus_session'").get().n, 2);
 });

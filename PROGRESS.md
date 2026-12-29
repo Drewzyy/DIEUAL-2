@@ -350,3 +350,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.74: Error sorter reads first-person notes, time/strategy fields, slow-miss timing fallback, tracker label aliases; 390px layout fixes
 - 0.15.75: Sync XP reconciles per device, stable device id, tracker text dates, CSV tracker detection, classify from student fields only, idem_key double-submit guard, newest-wins merges, reflection tombstones
 - 0.15.76: Sync: copied folders get their own id, stale files can't wipe XP, generated questions keyed by uid
+- 0.15.77: Exam timer survives reload, focus timer persists, keyboard chips, safer old-id seeding, highlight normalizing

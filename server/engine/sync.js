@@ -29,30 +29,12 @@ export function deviceInfo(db) {
   let id = getMeta(db, 'device_id');
   if (!id) { id = newId(); setMeta(db, 'device_id', id); }
   if (!pastIds(db).includes(id)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), id]));
-  seedOldIds(db, id);
   return { id, name: getMeta(db, 'device_name') || os.hostname() };
 }
 /** Every id this data folder has ever written under. Files with these ids are never imported. */
+// Only ids this folder itself took, or files carrying a nonce it wrote, count: a device name says nothing (two "MacBook"s are two devices).
 const pastIds = db => JSON.parse(getMeta(db, 'device_ids') || '[]');
 const newId = () => crypto.randomBytes(6).toString('hex');
-
-// Builds up to 0.15.74 took a new id when the hostname changed (and stored device_host) without recording the old one, so this
-// folder's earlier files were read back as another device. Runs once, before any copied folder could be told apart by nonce.
-function seedOldIds(db, current) {
-  if (getMeta(db, 'device_ids_seeded')) return;
-  tx(db, () => {
-    const host = getMeta(db, 'device_host');
-    const names = new Set([host, os.hostname(), getMeta(db, 'device_name')].filter(Boolean).map(n => n.toLowerCase()));
-    const old = host ? db.prepare('SELECT device, name FROM sync_device WHERE device != ?').all(current).filter(r => names.has(String(r.name).toLowerCase())) : [];
-    for (const { device } of old) {
-      if (!pastIds(db).includes(device)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), device]));
-      db.prepare('DELETE FROM sync_device WHERE device=?').run(device);
-      // bare row numbers from the old file could not be matched to our own rows, so they were counted a second time
-      db.prepare('DELETE FROM xp_event WHERE ref GLOB ?').run(`old-*@${device}`);
-    }
-    setMeta(db, 'device_ids_seeded', '1');
-  });
-}
 
 const NONCES_KEPT = 500; // enough that an older copy of our own file, restored by a cloud drive, is still recognised
 const writtenNonces = db => JSON.parse(getMeta(db, 'sync_nonces') || '[]');
@@ -66,8 +48,11 @@ function fileNonce(file) {
   } finally { fs.closeSync(fd); }
 }
 const notOurWrite = (db, nonce) => !!nonce && !writtenNonces(db).includes(nonce);
+// old id -> when we left it
+const rotatedIds = db => JSON.parse(getMeta(db, 'device_rotated') || '{}');
 function rotateId(db) {
   const id = newId();
+  setMeta(db, 'device_rotated', JSON.stringify({ ...rotatedIds(db), [deviceInfo(db).id]: new Date().toISOString() }));
   setMeta(db, 'device_id', id);
   setMeta(db, 'sync_warning', 'Another copy of this data folder was syncing under the same device id (a copied data folder or a restored backup). ' +
     'This one now writes its own file and the other is read as a separate device. Rename one of them so you can tell them apart.');
@@ -221,8 +206,14 @@ export function importSyncFiles(db, vaultDir, { force = false } = {}) {
   for (const f of fs.readdirSync(dir)) {
     if (!f.endsWith('.md')) continue;
     try {
-      const abs = path.join(dir, f), foreign = notOurWrite(db, fileNonce(abs));
+      const abs = path.join(dir, f), nonce = fileNonce(abs), foreign = notOurWrite(db, nonce);
       if (pastIds(db).includes(f.slice(0, -3)) && !foreign) continue;
+      if (nonce && !foreign) { // we wrote it: ours whatever id it is under
+        const { device } = parseSyncFile(fs.readFileSync(abs, 'utf8'));
+        if (!pastIds(db).includes(device)) setMeta(db, 'device_ids', JSON.stringify([...pastIds(db), device]));
+        db.prepare('DELETE FROM sync_device WHERE device=?').run(device);
+        continue;
+      }
       const mtime = fs.statSync(abs).mtimeMs;
       const known = db.prepare('SELECT file_mtime FROM sync_device WHERE device=?').get(f.slice(0, -3));
       if (!force && known?.file_mtime === mtime) continue;
@@ -462,9 +453,12 @@ export function startSyncLoop(app, { intervalMs = 20000 } = {}) {
 }
 
 export function syncStatus(db, vaultDir) {
-  const me = deviceInfo(db);
+  const me = deviceInfo(db), left = rotatedIds(db);
+  // A file under an id we gave up that has not been written since is most likely our own old one (a restored backup): label it.
+  // It stays listed, because a copy of this folder that has not saved since looks exactly the same.
+  const others = db.prepare('SELECT device, name, last_import, exported_at FROM sync_device WHERE device != ? ORDER BY exported_at DESC').all(me.id)
+    .map(r => left[r.device] && iso(r.exported_at) <= left[r.device] ? { ...r, old_id: true } : r);
   return { enabled: getMeta(db, 'sync_enabled') !== '0', device: me, folder: vaultDir ? path.join(vaultDir, SYNC_DIR) : null,
     last_export: getMeta(db, 'sync_last_export') || null, last_error: getMeta(db, 'sync_last_error') || null, warning: getMeta(db, 'sync_warning') || null,
-    // a row under a past id of ours is a real other device: our own files are never imported
-    others: db.prepare('SELECT device, name, last_import, exported_at FROM sync_device WHERE device != ? ORDER BY exported_at DESC').all(me.id) };
+    others };
 }

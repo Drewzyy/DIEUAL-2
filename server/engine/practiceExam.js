@@ -1,7 +1,7 @@
 // Practice exam sets built only from VERIFIED generated questions (generated_question.status='verified').
 // A set freezes its question list; the answer key never leaves the server until the set is finished.
 // Attempts are written through recordAttempt at finish, so misses reach Missed Questions exactly like any other logged miss.
-import { tx } from '../db.js';
+import { tx, getMeta, setMeta } from '../db.js';
 import { recordAttempt, ValidationError } from './services.js';
 
 // Real MCAT pacing: science 95 min / 59 questions, CARS 90 min / 53 questions; scaled to the set size.
@@ -9,6 +9,19 @@ export const PACE_SEC = { science: 95 * 60 / 59, CARS: 90 * 60 / 53 };
 export const paceFor = section => section === 'CARS' ? PACE_SEC.CARS : PACE_SEC.science;
 const need = (c, m) => { if (!c) throw new ValidationError(m); };
 const SECTIONS = ['CP', 'CARS', 'BB', 'PS'];
+// the question last on screen, so a resumed set reopens there
+const curKey = id => `exam_cur_${+id}`;
+const dropCur = (db, id) => db.prepare('DELETE FROM app_meta WHERE key=?').run(curKey(id));
+const TIME_UP = 'Time is up. The set was scored with what was saved before the limit.';
+
+/** Highlight ranges in passage offsets: clamped to the passage, empty or malformed ones dropped, sorted, overlaps merged. */
+function cleanRanges(list, len) {
+  const out = [];
+  const ranges = list.filter(h => Array.isArray(h) && Number.isFinite(h[0]) && Number.isFinite(h[1]))
+    .map(h => [Math.max(0, Math.floor(h[0])), Math.min(len, Math.floor(h[1]))]).filter(h => h[1] > h[0]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  for (const r of ranges) { const last = out.at(-1); if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]); else out.push(r); }
+  return out.slice(0, 200);
+}
 
 export const EMPTY_HELP = 'No verified questions yet. Generate some in Question Lab → Original practice: pick a concept and press Generate. Each question is written and then solved blind by a second model; only agreeing ones are kept. This needs Claude Code signed in with your Claude account (Settings → AI). Nothing is made up here.';
 
@@ -69,7 +82,8 @@ export function getSet(db, id) {
     return { ...base, correct_answer: r.answer, correct: r.choice != null && r.choice === r.answer, explanation: r.explanation,
       distractor_notes: JSON.parse(r.distractor_notes || '{}'), missed_id: r.missed_id };
   });
-  return { ...s, timed: !!s.timed, concept_ids: JSON.parse(s.concept_ids || '[]'), items, ...(finished ? { summary: summarize(s, items) } : {}) };
+  const cur = finished ? undefined : getMeta(db, curKey(id));
+  return { ...s, ...(cur === undefined ? {} : { current_idx: +cur }), timed: !!s.timed, concept_ids: JSON.parse(s.concept_ids || '[]'), items, ...(finished ? { summary: summarize(s, items) } : {}) };
 }
 
 function summarize(s, items) {
@@ -86,9 +100,9 @@ export function listSets(db) {
     .map(r => ({ ...r, timed: !!r.timed }));
 }
 
-/** Autosave while the exam runs. Never reveals anything. */
+/** Autosave while the exam runs. Never reveals anything. Once the time limit is used up an answer change scores the set instead. */
 export function saveItem(db, setId, idx, b = {}) {
-  const s = db.prepare('SELECT status FROM exam_set WHERE id=?').get(setId);
+  const s = db.prepare('SELECT status, timed, time_limit_sec FROM exam_set WHERE id=?').get(setId);
   need(s, 'set not found'); need(s.status === 'in_progress', 'this set is finished');
   const it = db.prepare('SELECT i.*, g.choices FROM exam_set_item i JOIN generated_question g ON g.id=i.generated_id WHERE set_id=? AND idx=?').get(setId, idx);
   need(it, 'question not found');
@@ -101,12 +115,25 @@ export function saveItem(db, setId, idx, b = {}) {
   let highlights = 'highlights' in b ? b.highlights : JSON.parse(it.highlights || '[]');
   const plen = (db.prepare('SELECT passage FROM generated_question WHERE id=?').get(it.generated_id).passage || '').length;
   need(Array.isArray(highlights), 'highlights must be a list');
-  highlights = highlights.map(h => [Math.floor(+h[0]), Math.floor(+h[1])]).filter(h => Number.isFinite(h[0]) && Number.isFinite(h[1]) && h[0] >= 0 && h[1] > h[0] && h[1] <= plen).slice(0, 200);
+  highlights = cleanRanges(highlights, plen);
   const flagged = 'flagged' in b ? (b.flagged ? 1 : 0) : it.flagged;
-  const seconds = 'seconds' in b ? Math.max(0, Math.min(36000, Math.round(+b.seconds) || 0)) : it.seconds;
+  // time spent only grows: a late or out-of-order save must not give time back
+  let seconds = 'seconds' in b ? Math.max(it.seconds, Math.min(36000, Math.round(+b.seconds) || 0)) : it.seconds;
+  if (s.timed) {
+    const spent = db.prepare('SELECT coalesce(sum(seconds),0) n FROM exam_set_item WHERE set_id=?').get(setId).n;
+    if (spent >= s.time_limit_sec) {
+      const changed = choice !== it.choice || confidence !== it.confidence || flagged !== it.flagged
+        || JSON.stringify(struck) !== (it.struck || '[]') || JSON.stringify(highlights) !== (it.highlights || '[]');
+      if (!changed) { if (b.viewing) setMeta(db, curKey(setId), idx); return { ok: true }; }
+      finishSet(db, setId);
+      return { ok: false, time_up: true, error: TIME_UP };
+    }
+    seconds = Math.min(seconds, it.seconds + s.time_limit_sec - spent);
+  }
   const answeredAt = choice != null ? (choice !== it.choice || !it.answered_at ? new Date().toISOString() : it.answered_at) : null;
   db.prepare('UPDATE exam_set_item SET choice=?,confidence=?,flagged=?,struck=?,highlights=?,seconds=?,answered_at=? WHERE set_id=? AND idx=?')
     .run(choice, confidence, flagged, JSON.stringify(struck), JSON.stringify(highlights), seconds, answeredAt, setId, idx);
+  if (b.viewing) setMeta(db, curKey(setId), idx);
   return { ok: true };
 }
 
@@ -125,8 +152,10 @@ export function finishSet(db, setId, { elapsed_sec } = {}) {
       db.prepare('UPDATE exam_set_item SET attempt_id=?, missed_id=? WHERE id=?').run(rec.attempt_id, rec.missed_id, r.id);
     }
     const spent = rows.reduce((a, r) => a + (r.seconds || 0), 0);
+    const took = Number.isFinite(+elapsed_sec) && +elapsed_sec > 0 ? Math.round(+elapsed_sec) : spent;
     db.prepare("UPDATE exam_set SET status='finished', finished_at=?, score_correct=?, elapsed_sec=? WHERE id=?")
-      .run(new Date().toISOString(), correct, Number.isFinite(+elapsed_sec) && +elapsed_sec > 0 ? Math.round(+elapsed_sec) : spent, setId);
+      .run(new Date().toISOString(), correct, s.timed ? Math.min(took, s.time_limit_sec) : took, setId);
+    dropCur(db, setId);
     return getSet(db, setId);
   });
 }
@@ -134,5 +163,6 @@ export function finishSet(db, setId, { elapsed_sec } = {}) {
 export function abandonSet(db, setId) {
   const s = db.prepare('SELECT status FROM exam_set WHERE id=?').get(setId);
   need(s, 'set not found'); need(s.status === 'in_progress', 'finished sets are kept as a record');
+  dropCur(db, setId); // the next set may reuse this id
   return { deleted: db.prepare('DELETE FROM exam_set WHERE id=?').run(setId).changes };
 }

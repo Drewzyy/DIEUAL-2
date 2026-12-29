@@ -499,6 +499,13 @@ try {
     mk('operant-conditioning', null, 'E2E stem three', 'C');
     await page.goto(`${base}/#questions`); await page.goto(`${base}/#practice`);
     await page.waitForSelector('#px-start');
+    // chips are keyboard buttons: Enter and Space toggle them and aria-pressed follows
+    const chip = page.locator('.chips [role=button]').first();
+    assert.equal(await chip.getAttribute('aria-pressed'), 'false');
+    await chip.focus(); await page.keyboard.press('Enter');
+    assert.equal(await chip.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press(' ');
+    assert.equal(await chip.getAttribute('aria-pressed'), 'false');
     await page.fill('#px-count', '3');
     assert.match(await page.locator('#px-info').innerText(), /3 verified questions match[\s\S]*Time limit about 4:50/);
     await page.click('#px-start');
@@ -533,6 +540,15 @@ try {
       return JSON.stringify(await (await fetch('/api/exam-sets/' + sets[0].id, { headers: { 'x-ascend-token': t } })).json()); });
     assert.ok(!/Key reasoning|tempting lure|"answer"|correct_answer/.test(live), 'answer key leaked before finish');
     assert.match(live, /"highlights":\[\[3,13\]\]/);
+    // a reload keeps the time spent (not only the 15 s autosaves) and reopens the question last on screen
+    await page.click('.ex-n >> nth=1'); const onScreen = await stem();
+    await page.waitForTimeout(2200);
+    const left = () => page.locator('#ex-timer').innerText().then(t => t.split(':').reduce((a, x) => a * 60 + +x, 0));
+    const before = await left();
+    await page.reload(); await page.click('#main table button:text-is("Resume")'); await page.waitForSelector('#ex-timer');
+    assert.equal(await stem(), onScreen);
+    assert.ok(await left() <= before, `time came back: ${before}s left before, ${await left()}s after`);
+    await page.click('.ex-n >> nth=2'); // the last question, where the finish button is
     await page.click('button:has-text("Review and finish")');
     await page.waitForSelector('#ex-confirm'); await page.click('#ex-confirm');
     await page.waitForSelector('#rv-score');
@@ -941,6 +957,21 @@ try {
     await page.click('[data-testid=update-btn]');
     await page.waitForFunction(() => /installed app only|Up to date|Update failed/.test(document.querySelector('#toast')?.textContent || ''));
     await page.waitForFunction(() => !document.querySelector('[data-testid=update-btn]').classList.contains('spin'));
+  });
+
+  await step('a running focus timer survives a reload and is recorded once', async () => {
+    await papi('POST', '/plan/item', { date: (await papi('GET', '/session/today')).date, label: 'Reload me' }); // something left to time
+    await page.goto(base + '/#session'); await page.reload(); await page.waitForSelector('[data-testid=session-step] .ring');
+    const count = () => app.db.prepare('SELECT count(*) n FROM study_session').get().n, had = count();
+    await page.click('[data-testid=session-start]');
+    const timed = await page.evaluate(() => ({ key: SESS.tkey, endsAt: SESS.endsAt, started: SESS.started }));
+    await page.reload(); await page.waitForSelector('[data-testid=session-start]:text-is("Pause")');
+    assert.deepEqual(await page.evaluate(() => ({ key: SESS.tkey, endsAt: SESS.endsAt, started: SESS.started })), timed);
+    await page.click('[data-testid=session-done]');
+    await page.waitForFunction(() => !SESS.tkey);
+    await page.reload(); await page.waitForSelector('[data-testid=session-step]');
+    assert.equal(await page.evaluate(() => SESS.tkey), null);
+    assert.equal(count(), had + 1);
   });
 
   assert.deepEqual(errors, [], 'browser console errors');
