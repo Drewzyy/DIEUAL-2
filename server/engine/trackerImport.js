@@ -8,12 +8,10 @@ import { tx } from '../db.js';
 import { readWorkbook, serialToDate } from './xlsx.js';
 import { mapTopic, normalizeLabel } from './topicMap.js';
 import { rebuildConceptStates } from './services.js';
+import { categoryFromLabel, autoClassify } from './errorTypes.js';
 import { AAMC_QBANK_RE } from './qbankNames.js';
 
 const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 32);
-const MISS = { content: 'content_gap', logic: 'logic_reasoning', 'logic reasoning': 'logic_reasoning', 'passage comprehension': 'passage_comprehension',
-  'question comprehension': 'question_comprehension', equation: 'equation_selection', time: 'timing', timing: 'timing',
-  'careless silly error': 'carelessness', careless: 'carelessness', 'silly error': 'carelessness', misread: 'misreading', guess: 'guessing' };
 const SUBJ_SECTION = { B: 'BB', BC: 'BB', GC: 'CP', OC: 'CP', P: 'CP', PS: 'PS' };
 function sourceCode(s) {
   const u = String(s || '').toUpperCase();
@@ -97,7 +95,9 @@ export function importTracker(db, buf, { vaultDir } = {}) {
         continue;
       }
       rep.misses++;
-      const cats = (r.miss || '').split(/[,/;]+/).map(x => MISS[normalizeLabel(x)] || MISS[normalizeLabel(r.miss)]).filter(Boolean);
+      // "Logic/Reasoning" is one label, "Content, Timing" is two
+      const whole = categoryFromLabel(r.miss);
+      const cats = whole && !/[,;]/.test(r.miss) ? [whole] : (r.miss || '').split(/[,/;]+/).map(categoryFromLabel).filter(Boolean);
       for (const c of new Set(cats)) rep.categories[c] = (rep.categories[c] || 0) + 1;
       let mr = db.prepare('SELECT * FROM missed_review WHERE uid=? OR attempt_id=?').get(mUid, aid);
       if (!mr) {
@@ -106,9 +106,17 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       }
       // fill only empty fields: never overwrite a diagnosis edited in the app
       const why = mr.why_wrong || r.err, fix = mr.corrected_understanding || r.keyLogic, take = mr.takeaway || r.fix;
-      const hasCats = db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(mr.id);
-      if (!hasCats) for (const c of new Set(cats)) db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(mr.id, c);
-      const diagnosed = why && fix && (hasCats || cats.length);
+      // the spreadsheet's own category is the student's pick; it replaces only a type read from their note
+      let hasCats = db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(mr.id);
+      if (cats.length && (mr.category_source === 'auto' || (!hasCats && mr.category_source !== 'user'))) {
+        db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(mr.id);
+        for (const c of new Set(cats)) db.prepare('INSERT INTO error_classification VALUES (?,?)').run(mr.id, c);
+        db.prepare("UPDATE missed_review SET category_source='user' WHERE id=?").run(mr.id);
+        hasCats = true;
+      }
+      db.prepare('UPDATE missed_review SET why_wrong=?, takeaway=? WHERE id=?').run(why, take, mr.id);
+      autoClassify(db, mr.id);
+      const diagnosed = why && fix && db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(mr.id);
       const status = mr.status === 'resolved' ? 'resolved' : diagnosed ? 'reviewed' : mr.status;
       db.prepare('UPDATE missed_review SET why_wrong=?, corrected_understanding=?, takeaway=?, status=?, reviewed_at=coalesce(reviewed_at, CASE WHEN ?=\'reviewed\' THEN ? END) WHERE id=?')
         .run(why, fix, take, status, status, at, mr.id);

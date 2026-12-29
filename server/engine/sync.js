@@ -10,6 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { tx, getMeta, setMeta } from '../db.js';
 import { rebuildConceptStates } from './services.js';
+import { reclassifyMisses } from './errorTypes.js';
 import { UNTOUCHED, ensureTaskUids } from './taskIds.js';
 
 export const SYNC_DIR = 'MCAT Ascend Sync';
@@ -179,7 +180,7 @@ export function mergeSnapshot(db, s) {
       if (!l) { db.prepare('INSERT INTO question_review(attempt_id,started_at,ended_at,seconds,understood,created_at,uid,updated_at) VALUES (?,?,?,?,?,?,?,?)').run(attempt, ...v, r.created_at, r.uid, r.updated_at); c.added++; }
       else if (newer(r.updated_at, l.updated_at) || (iso(r.updated_at) === iso(l.updated_at) && r.ended_at && !l.ended_at)) { db.prepare('UPDATE question_review SET started_at=?,ended_at=?,seconds=?,understood=?,updated_at=? WHERE uid=?').run(...v, r.updated_at, r.uid); c.updated++; }
     }
-    const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at', 'mindset', 'guessed', 'strategy_note', 'time_note'];
+    const F = ['status', 'testing_what', 'asking_what', 'why_wrong', 'path_to_correct', 'corrected_understanding', 'takeaway', 'reviewed_at', 'resolved_at', 'mindset', 'guessed', 'strategy_note', 'time_note', 'category_source'];
     for (const m of s.missed || []) {
       const attempt = aid(m.attempt_uid); if (!attempt) continue;
       const l = db.prepare('SELECT id, updated_at FROM missed_review WHERE uid=? OR attempt_id=?').get(m.uid, attempt);
@@ -246,7 +247,7 @@ export function mergeSnapshot(db, s) {
     for (const d of s.discord_sent || []) c.added += db.prepare(`INSERT INTO discord_sent(key,type,day,title,device,sent_at,updated_at) VALUES (?,?,?,?,?,?,?)
       ON CONFLICT(key) DO UPDATE SET type=excluded.type,day=excluded.day,title=excluded.title,device=excluded.device,sent_at=excluded.sent_at,updated_at=excluded.updated_at WHERE excluded.sent_at < discord_sent.sent_at`)
       .run(d.key, d.type, d.day, d.title ?? null, d.device, d.sent_at, d.updated_at ?? d.sent_at).changes;
-    if (c.added || c.updated) rebuildConceptStates(db);
+    if (c.added || c.updated) { rebuildConceptStates(db); reclassifyMisses(db); } // a file from an older app carries no types
   });
   return c;
 }

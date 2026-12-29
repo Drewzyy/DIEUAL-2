@@ -68,7 +68,7 @@ test('re-import is idempotent and never overwrites a diagnosis edited in the app
   assert.equal(r2.added, 0); assert.equal(r2.already_present, 6); assert.equal(r2.strategies_note, 'already exists (left unchanged)');
   assert.equal(db.prepare('SELECT count(*) n FROM question_attempt').get().n, 6);
   const after = S.listMissed(db).find(x => x.id === m.id);
-  assert.equal(after.why_wrong, 'my own edited reason'); assert.deepEqual(after.categories, ['misreading']);
+  assert.equal(after.why_wrong, 'my own edited reason'); assert.deepEqual(after.categories, ['question_comprehension']); // an older type name reads as one of the seven
 });
 
 test('importing the same sheet on two devices does not duplicate through sync (deterministic uids)', () => {

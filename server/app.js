@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, backup, ensureToken } from './db.js';
 import { seedCurriculum } from './engine/curriculum.js';
 import * as S from './engine/services.js';
+import { ERROR_LABELS, reclassifyMisses } from './engine/errorTypes.js';
 import { generateMission, getMission, updateTask, removeTask } from './engine/missions.js';
 import { AnkiClient, syncAnki, addCard, ankiSummary, ankiProgress, ankiDecks, recordAnkiLive, ankiLive } from './engine/anki.js';
 import { indexVault, searchVault, readNote, coverage } from './engine/vault.js';
@@ -92,6 +93,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     componentUpdate.updated_to = VERSION;
   }
   seedCurriculum(db);
+  reclassifyMisses(db); // misses logged before types were read from the student's note
   M.seedMedia(db);
   const token = ensureToken(db);
   // Claude first; Codex then Gemini only when Claude fails and those CLIs are installed and signed in. Tests inject `claude` and get no fallback.
@@ -131,7 +133,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
     const m = S.conceptMastery(db);
     return topics.map(t => ({ ...t, concepts: m.filter(c => c.topic_id === t.id) }));
   });
-  on('GET', '/api/meta', () => ({ error_categories: S.ERROR_CATEGORIES, sources: S.SOURCES }));
+  on('GET', '/api/meta', () => ({ error_categories: S.ERROR_CATEGORIES, error_labels: ERROR_LABELS, sources: S.SOURCES }));
   on('POST', '/api/attempts', ({ body }) => S.recordAttempt(db, body));
   on('POST', '/api/attempts/bulk', ({ body }) => bulkAttempts(db, body));
   on('GET', '/api/media', ({ query }) => ({ items: M.listMedia(db, { kind: query.get('kind') || undefined, concept_id: query.get('concept') || undefined }), recommended: M.recommendMedia(db),

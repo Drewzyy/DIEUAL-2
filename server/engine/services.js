@@ -1,10 +1,9 @@
 // Domain services. Every metric here is computed from stored records; nothing is hardcoded.
 import { tx } from '../db.js';
 import { nextState, gradeFromAttempt, retrievability, intervalFor } from './fsrs.js';
+import { ERROR_CATEGORIES, canonCategory, canonList, autoClassify } from './errorTypes.js';
 
-export const ERROR_CATEGORIES = ['content_gap', 'retrieval_failure', 'conceptual_misunderstanding', 'passage_comprehension',
-  'experimental_reasoning', 'data_interpretation', 'mathematics', 'equation_selection', 'unit_conversion', 'misreading',
-  'distractor_selection', 'overthinking', 'timing', 'fatigue', 'carelessness', 'guessing', 'logic_reasoning', 'question_comprehension'];
+export { ERROR_CATEGORIES };
 export const Q_TYPES = ['main_idea', 'detail', 'inference', 'function', 'strengthen_weaken', 'apply', 'tone_attitude', 'data_interpretation', 'experimental_design', 'calculation', 'recall'];
 export const ANSWER_LOCS = ['question_stem', 'passage_intro', 'passage_middle', 'passage_conclusion', 'figure_or_table', 'methods', 'results', 'outside_knowledge'];
 export const SOURCES = ['aamc', 'uworld', 'blueprint', 'jackwestin', 'khan', 'kaplan', 'princeton', 'generated', 'manual', 'other'];
@@ -137,14 +136,16 @@ export function recordAttempt(db, b) {
     const mindset = typeof b.mindset === 'string' && b.mindset.trim() ? b.mindset.trim().slice(0, 300) : null;
     {
       missedId = Number(db.prepare('INSERT INTO missed_review(attempt_id,mindset,guessed) VALUES (?,?,?)').run(aid, mindset, guessed).lastInsertRowid);
-      for (const c of b.error_categories || []) {
-        need(ERROR_CATEGORIES.includes(c), `unknown error category ${c}`);
-        db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(missedId, c);
-      }
+      for (const c of b.error_categories || []) need(canonCategory(c), `unknown error category ${c}`);
+      const picked = canonList(b.error_categories);
+      for (const c of picked) db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(missedId, c);
+      if (picked.length) db.prepare("UPDATE missed_review SET category_source='user' WHERE id=?").run(missedId);
+      else autoClassify(db, missedId);
     }
     if (correct) tryResolve(db, q.concept_id, aid, at, conf, q.topic_id);
     if (correct && conf >= 3) awardXp(db, 'correct_confident', 4, `attempt:${aid}`);
-    return { question_id: qid, attempt_id: aid, missed_id: missedId };
+    const categories = canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(missedId).map(x => x.category));
+    return { question_id: qid, attempt_id: aid, missed_id: missedId, categories, needs_reason: !correct && !categories.length };
   });
 }
 
@@ -191,7 +192,8 @@ export function listMissed(db, { status, days, archived = true, now = new Date()
     FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id
     LEFT JOIN concept c ON c.id=q.concept_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.attempted_at DESC`).all(...args);
   const cats = db.prepare('SELECT category FROM error_classification WHERE missed_id=?');
-  return rows.map(r => ({ ...r, kind: reviewKind(r), categories: cats.all(r.id).map(x => x.category) }))
+  return rows.map(r => { const categories = canonList(cats.all(r.id).map(x => x.category));
+    return { ...r, kind: reviewKind(r), categories, needs_reason: !r.correct && !categories.length }; })
     // imported correct answers (older imports queued them all) need no review unless guessed or since marked by the user
     .filter(r => !(r.kind === 'correct' && r.guessed == null && isImported(r.external_id)));
 }
@@ -234,10 +236,16 @@ export function reviewMissed(db, id, b) {
     for (const k of ['strategy_note', 'time_note']) if (b[k] != null) db.prepare(`UPDATE missed_review SET ${k}=? WHERE id=?`).run(String(b[k]).slice(0, 2000), id);
     if (b.blind_review_answer != null) db.prepare('UPDATE question_attempt SET blind_review_answer=?, blind_review_correct=? WHERE id=?')
       .run(b.blind_review_answer, b.blind_review_correct == null ? null : (b.blind_review_correct ? 1 : 0), m.attempt_id);
+    // the form sends the types it is showing, so only a change from them is the student picking
     if (Array.isArray(b.categories)) {
-      for (const c of b.categories) need(ERROR_CATEGORIES.includes(c), `unknown error category ${c}`);
-      db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(id);
-      for (const c of b.categories) db.prepare('INSERT OR IGNORE INTO error_classification VALUES (?,?)').run(id, c);
+      for (const c of b.categories) need(canonCategory(c), `unknown error category ${c}`);
+      const picked = canonList(b.categories);
+      const have = canonList(db.prepare('SELECT category FROM error_classification WHERE missed_id=?').all(id).map(x => x.category));
+      if ([...picked].sort().join() !== [...have].sort().join()) {
+        db.prepare('DELETE FROM error_classification WHERE missed_id=?').run(id);
+        for (const c of picked) db.prepare('INSERT INTO error_classification VALUES (?,?)').run(id, c);
+        db.prepare("UPDATE missed_review SET category_source='user' WHERE id=?").run(id);
+      }
     }
     const a = db.prepare('SELECT correct, confidence FROM question_attempt WHERE id=?').get(m.attempt_id);
     const cur = db.prepare('SELECT * FROM missed_review WHERE id=?').get(id);
@@ -250,7 +258,9 @@ export function reviewMissed(db, id, b) {
       if (done) awardXp(db, 'correct_reviewed', 4, `review:${id}`);
       return listMissed(db).find(x => x.id === id);
     }
-    const complete = vals[2] && vals[4] && (b.categories?.length || db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(id));
+    db.prepare('UPDATE missed_review SET why_wrong=?, takeaway=? WHERE id=?').run(vals[2], vals[5], id);
+    autoClassify(db, id);
+    const complete = vals[2] && vals[4] && db.prepare('SELECT 1 FROM error_classification WHERE missed_id=?').get(id);
     const status = m.status === 'resolved' ? 'resolved' : complete ? 'reviewed' : 'open';
     db.prepare(`UPDATE missed_review SET ${f.map(k => k + '=?').join(',')}, status=?, reviewed_at=CASE WHEN ?='reviewed' THEN coalesce(reviewed_at, datetime('now')) ELSE reviewed_at END WHERE id=?`)
       .run(...vals, status, status, id);
@@ -259,10 +269,21 @@ export function reviewMissed(db, id, b) {
   });
 }
 
+/** One row per miss per type, in the seven current types (two old types that mean the same count once). */
+export function missCategories(db, where = '1', ...args) {
+  const seen = new Set();
+  return db.prepare(`SELECT e.missed_id, e.category, a.attempted_at, a.correct, m.takeaway FROM error_classification e
+    JOIN missed_review m ON m.id=e.missed_id JOIN question_attempt a ON a.id=m.attempt_id WHERE ${where}`).all(...args)
+    .map(r => ({ ...r, category: canonCategory(r.category) }))
+    .filter(r => r.category && !seen.has(`${r.missed_id}|${r.category}`) && seen.add(`${r.missed_id}|${r.category}`));
+}
+
 export function errorPatterns(db, days = 60) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const byCategory = db.prepare(`SELECT e.category, count(*) n FROM error_classification e JOIN missed_review m ON m.id=e.missed_id
-    JOIN question_attempt a ON a.id=m.attempt_id WHERE a.attempted_at>=? GROUP BY e.category ORDER BY n DESC`).all(since);
+  const tagged = missCategories(db, 'a.attempted_at>=?', since);
+  const counts = new Map();
+  for (const t of tagged) counts.set(t.category, (counts.get(t.category) || 0) + 1);
+  const byCategory = [...counts].map(([category, n]) => ({ category, n })).sort((a, b) => b.n - a.n);
   const recurringConcepts = db.prepare(`SELECT q.concept_id, c.name, count(*) misses,
     sum(m.status='resolved') resolved FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
     JOIN question_record q ON q.id=a.question_id JOIN concept c ON c.id=q.concept_id
@@ -275,9 +296,11 @@ export function errorPatterns(db, days = 60) {
 export function weekErrorTypes(db, now = new Date(), limit = 3) {
   const start = new Date(now); start.setDate(start.getDate() - 6);
   const from = today(start), to = today(now);
-  const rows = db.prepare(`SELECT e.category, a.attempted_at, m.takeaway FROM error_classification e JOIN missed_review m ON m.id=e.missed_id
-    JOIN question_attempt a ON a.id=m.attempt_id WHERE a.correct=0`).all()
-    .map(r => ({ ...r, at: parseUTC(r.attempted_at) })).filter(r => { const d = today(r.at); return d >= from && d <= to; }).sort((a, b) => b.at - a.at);
+  const inWeek = r => { const d = today(r.at); return d >= from && d <= to; };
+  const rows = missCategories(db, 'a.correct=0').map(r => ({ ...r, at: parseUTC(r.attempted_at) })).filter(inWeek).sort((a, b) => b.at - a.at);
+  const needs_reason = db.prepare(`SELECT a.attempted_at FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id
+    WHERE a.correct=0 AND NOT EXISTS (SELECT 1 FROM error_classification e WHERE e.missed_id=m.id)`).all()
+    .filter(r => inWeek({ at: parseUTC(r.attempted_at) })).length;
   const tags = new Map();
   for (const r of rows) {
     const t = tags.get(r.category) || { category: r.category, count: 0, latest: +r.at, takeaways: [] };
@@ -286,7 +309,7 @@ export function weekErrorTypes(db, now = new Date(), limit = 3) {
     if (note && !t.takeaways.includes(note)) t.takeaways.push(note);
     tags.set(r.category, t);
   }
-  return { from, to, tags: [...tags.values()].sort((a, b) => b.count - a.count || b.latest - a.latest || a.category.localeCompare(b.category))
+  return { from, to, needs_reason, tags: [...tags.values()].sort((a, b) => b.count - a.count || b.latest - a.latest || a.category.localeCompare(b.category))
     .slice(0, limit).map(({ latest, ...t }) => t) };
 }
 

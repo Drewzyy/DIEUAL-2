@@ -512,6 +512,11 @@ export const MIGRATIONS = [
   ALTER TABLE plan_item ADD COLUMN actual INTEGER;
   ALTER TABLE plan_item ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
   `,
+  // 21: who set a miss's error type. 'auto' was read from the student's own note and follows it; 'user' was picked and is never changed.
+  // NULL with a stored type predates this column and counts as picked.
+  `
+  ALTER TABLE missed_review ADD COLUMN category_source TEXT;
+  `,
 ];
 
 export function openDb(file) {

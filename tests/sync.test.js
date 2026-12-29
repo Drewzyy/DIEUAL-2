@@ -39,7 +39,7 @@ test('two devices converge on attempts, misses, exams, resources, profile', () =
   S.reviewMissed(laptop, lid, { why_wrong: 'forgot Km rule', corrected_understanding: 'competitive raises Km', categories: ['content_gap', 'misreading'] });
   roundTrip(v, pc, laptop);
   const m = S.listMissed(pc).find(x => x.id === miss.missed_id);
-  assert.equal(m.status, 'reviewed'); assert.equal(m.why_wrong, 'forgot Km rule'); assert.deepEqual(m.categories.sort(), ['content_gap', 'misreading']);
+  assert.equal(m.status, 'reviewed'); assert.equal(m.why_wrong, 'forgot Km rule'); assert.deepEqual(m.categories.sort(), ['content_gap', 'question_comprehension']);
 });
 
 test('resource deletion propagates by tombstone and is not resurrected', () => {

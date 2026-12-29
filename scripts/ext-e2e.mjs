@@ -304,6 +304,9 @@ try {
     await explainAndLog(panel);
     const a = app.db.prepare("SELECT a.reasoning, a.my_answer, a.correct_answer, a.seconds FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.external_id='70214'").get();
     assert.equal(a.my_answer, 'B'); assert.equal(a.correct_answer, 'C'); assert.equal(a.seconds, 72);
+    // the miss is typed from the student's own "I assumed", not from the AI's drafted gap
+    const types = app.db.prepare("SELECT e.category, m.category_source s FROM error_classification e JOIN missed_review m ON m.id=e.missed_id JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id WHERE q.external_id='70214'").all().map(r => ({ ...r }));
+    assert.deepEqual(types, [{ category: 'logic_reasoning', s: 'auto' }]);
     for (const x of ['My reasoning: I assumed any slowing', 'Reasoning gap: Treated temperature', 'AAMC logic: Link rate saturation and energy use to a carrier (edited).', '528 move: Name the process']) assert.ok(a.reasoning.includes(x), `reasoning missing "${x}": ${a.reasoning}`);
     const stored = JSON.stringify([app.db.prepare('SELECT * FROM question_record').all(), app.db.prepare('SELECT * FROM question_attempt').all()]);
     for (const x of ['FIXTURE-STEM', 'FIXTURE-EXPL', 'Carrier-mediated']) assert.ok(!stored.includes(x), `question text stored: ${x}`);

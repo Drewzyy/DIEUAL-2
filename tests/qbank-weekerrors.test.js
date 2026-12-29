@@ -35,7 +35,7 @@ test('week error types: top 3 tags from misses in the last 7 local days, with ta
   log(1, ['guessing'], { correct: true, confidence: 1 });    // not a miss
   const w = S.weekErrorTypes(db, now);
   assert.equal(w.from, '2026-12-14');
-  assert.deepEqual(w.tags.map(t => [t.category, t.count]), [['content_gap', 3], ['timing', 3], ['misreading', 2]]);
+  assert.deepEqual(w.tags.map(t => [t.category, t.count]), [['content_gap', 3], ['timing', 3], ['question_comprehension', 2]]);
   assert.deepEqual(w.tags[1].takeaways, ['Flag and move on']);
   assert.deepEqual(w.tags[2].takeaways, []);
 });

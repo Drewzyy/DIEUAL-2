@@ -347,6 +347,8 @@ function composeNotes() {
   if (parts.length === 1 && parts[0][0] === 'My reasoning') return parts[0][1]; // unchanged format when only your own note exists
   return parts.map(([k, v]) => `${k}: ${v}`).join('\n');
 }
+// same names as the app (server/engine/errorTypes.js)
+const TYPE_LABEL = { content_gap: 'Content gap', logic_reasoning: 'Logic / reasoning', passage_comprehension: 'Passage comprehension', question_comprehension: 'Question comprehension', equation_math: 'Equation / math', timing: 'Timing', carelessness: 'Carelessness' };
 async function logQuestion() {
   if (q.logged) return toast('Already logged this question', 'bad');
   if (pick.result !== '1' && pick.result !== '0') return toast('Set Result (right or wrong) first', 'bad');
@@ -361,7 +363,9 @@ async function logQuestion() {
       question_type: $('qtype').value || undefined, answer_loc: $('aloc').value || undefined, where_note: $('wherenote').value.trim() || undefined,
       topic_label: page.snap?.topic || undefined, section: $('subject').value.split('|')[1] || undefined } });
     q.logged = true; $('logq').textContent = 'Logged ✓';
-    toast(r.missed_id ? 'Logged · sent to Missed Questions' : 'Logged', 'good');
+    // a miss is typed from your own note; if the note doesn't say why, the app asks you there
+    const why = r.needs_reason ? ' · needs your reason' : pick.result === '0' && r.categories?.length ? ` · ${r.categories.map(c => TYPE_LABEL[c] || c).join(', ')}` : '';
+    toast(r.missed_id ? `Logged · sent to Missed Questions${why}` : 'Logged', 'good');
     // keep what was logged on screen; a new question resets the form
     const s = page.snap;
     if (s && s.chosen && s.correct && s.chosen !== s.correct && !q.cardsMade) { showTab('card'); genCards(); } // missed: draft cards for you to pick from

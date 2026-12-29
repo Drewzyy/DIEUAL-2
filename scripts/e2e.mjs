@@ -121,7 +121,7 @@ try {
     await page.selectOption('#l-concept', 'enzyme-inhibition');
     await page.selectOption('#l-correct', '0'); await page.selectOption('#l-conf', '4');
     await page.fill('#l-mine', 'C'); await page.fill('#l-key', 'A'); await page.fill('#l-why', 'Thought Vmax drops for competitive');
-    await page.click('.chip:has-text("conceptual misunderstanding")');
+    await page.click('.chip:has-text("Content gap")');
     await page.click('text=Log attempt');
     await page.waitForSelector('text=Added to your review queue');
     await page.waitForTimeout(300);
@@ -347,6 +347,28 @@ try {
     await row.waitFor({ state: 'detached' });
     const m = (await papi('GET', '/missed')).find(x => x.id === r.missed_id);
     assert.equal(m.concept_id, id);
+  });
+
+  await step('a miss is typed from its note; one with no reason says so and takes one click', async () => {
+    const typed = await papi('POST', '/attempts', { source: 'other', external_id: 'e2e-note', correct: false, confidence: 2, reasoning: 'i ran outta time and rushed' });
+    assert.deepEqual(typed.categories, ['timing']);
+    const bare = await papi('POST', '/attempts', { source: 'other', external_id: 'e2e-bare', correct: false, confidence: 2 });
+    assert.equal(bare.needs_reason, true);
+    await page.goto(base + '/#dashboard'); await page.goto(base + '/#missed');
+    await page.waitForSelector('details.review-queue > summary');
+    if (!(await page.locator('details.review-queue').evaluate(d => d.open))) await page.click('details.review-queue > summary');
+    const picker = page.locator(`details.review-queue [data-testid=reason-picker][data-miss="${bare.missed_id}"]`);
+    await picker.waitFor();
+    assert.match(await picker.innerText(), /needs your reason/i);
+    assert.equal(await picker.locator('button').count(), 7);
+    assert.equal(await page.locator(`[data-testid=reason-picker][data-miss="${typed.missed_id}"]`).count(), 0);
+    await picker.locator('button[data-cat=equation_math]').click();
+    await page.waitForSelector('text=Saved as Equation / math');
+    await page.waitForFunction(id => !document.querySelector(`[data-testid=reason-picker][data-miss="${id}"]`), bare.missed_id);
+    const m = (await papi('GET', '/missed')).find(x => x.id === bare.missed_id);
+    assert.deepEqual([m.categories, m.category_source], [['equation_math'], 'user']);
+    assert.match(await page.locator('main').innerText(), /Cross-exam patterns[\s\S]*Timing/i);
+    await page.screenshot({ path: `${shots}/04b-miss-types.png`, fullPage: true });
   });
 
   await step('dark mode applies and persists', async () => {

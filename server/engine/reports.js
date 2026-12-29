@@ -1,7 +1,7 @@
 // Weekly / monthly report. Every number is computed from stored records at read time; nothing is cached or invented.
 // A period is the last 7 (week) or 30 (month) local days ending on `end` (default today), compared with the equally long period before it.
 // Comparisons need a minimum sample on both sides; below it the field says why instead of showing a delta.
-import { today, conceptMastery } from './services.js';
+import { today, conceptMastery, missCategories } from './services.js';
 import { UNDERSTOOD, median } from './review.js';
 
 export const MIN = { questions: 10, section: 5, anki: 20, concept_each: 2, plan_items: 3 };
@@ -79,7 +79,7 @@ export function buildReport(db, { period = 'week', end, now = new Date() } = {})
     note: !rev.length ? 'No Anki reviews synced yet.' : ac.n < MIN.anki ? `Only ${ac.n} review answers in this period (needs ${MIN.anki} for a retention figure).` : ap.n < MIN.anki ? 'The previous period has too few reviews to compare with.' : null };
 
   // ----- error categories (diagnosed misses only)
-  const cats = db.prepare(`SELECT e.category, a.attempted_at FROM error_classification e JOIN missed_review m ON m.id=e.missed_id JOIN question_attempt a ON a.id=m.attempt_id`).all().map(r => ({ ...r, day: localDay(r.attempted_at) }));
+  const cats = missCategories(db).map(r => ({ ...r, day: localDay(r.attempted_at) }));
   const catRows = [...new Set(cats.filter(r => cur(r.day) || prev(r.day)).map(r => r.category))].map(c => { const n = cats.filter(r => r.category === c && cur(r.day)).length, pn = cats.filter(r => r.category === c && prev(r.day)).length; return { category: c, n, prev_n: pn, delta: n - pn }; })
     .sort((x, y) => Math.abs(y.delta) - Math.abs(x.delta) || y.n - x.n);
   const undiag = db.prepare(`SELECT a.attempted_at FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id WHERE m.status='open' AND a.correct=0 AND NOT EXISTS (SELECT 1 FROM error_classification e WHERE e.missed_id=m.id)`).all().filter(r => cur(localDay(r.attempted_at))).length;

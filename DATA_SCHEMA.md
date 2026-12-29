@@ -9,7 +9,7 @@ Authoritative definition: `MIGRATIONS` in server/db.js. Summary:
 | resource | paid resources with expiry and progress |
 | question_record | metadata only, UNIQUE(source, external_id) |
 | question_attempt | result, confidence 1–4, seconds, answers, reasoning, blind review |
-| missed_review + error_classification | diagnosis workflow, status open/reviewed/resolved |
+| missed_review + error_classification | diagnosis workflow, status open/reviewed/resolved; 7 error types (engine/errorTypes.js), `category_source` auto (read from the student's note) or user (picked, never changed) |
 | flashcard, flashcard_review | Anki cards and revlog (PK = Anki revlog id, so sync is idempotent) |
 | exam | full-lengths, sections 118–132 must sum to total |
 | study_session | focus timer sessions |

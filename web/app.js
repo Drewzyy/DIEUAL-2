@@ -122,6 +122,23 @@ async function go(route) {
   renderCountdown(); updateMini();
 }
 const refreshCurrentView = () => go(current);
+// Error type names, the same everywhere. A miss with no type is waiting for the student's reason.
+const catLabel = c => META.error_labels?.[c] || (c === 'needs_reason' ? 'Needs your reason' : c);
+const catLabels = list => String(list).split(', ').map(catLabel).join(', ');
+// One click types a miss. Shown wherever a miss has none.
+function reasonPicker(missedId) {
+  const save = async c => {
+    try {
+      document.querySelectorAll('[data-draft]').forEach(el => el.stashDraft()); // the redraw must not lose typed notes
+      await api(`/missed/${missedId}`, { method: 'PUT', body: { categories: [c] } });
+      if (drafts.get(missedId)) drafts.get(missedId).cats = null;
+      toast(`Saved as ${catLabel(c)}`); go(current);
+    } catch (e) { fail(e); }
+  };
+  return h('div', { class: 'chips', 'data-testid': 'reason-picker', 'data-miss': missedId, style: { marginTop: '8px', alignItems: 'center' } },
+    h('span', { class: 'tag warn' }, 'Needs your reason'),
+    META.error_categories.map(c => h('button', { class: 'chip', 'data-cat': c, onclick: () => save(c) }, catLabel(c))));
+}
 let openMissed = 0;
 const PRIMARY = ['session', 'calendar', 'missed', 'analytics', 'drill', 'strategies', 'tutor', 'anki', 'settings'];
 function renderNav() {
@@ -246,7 +263,7 @@ VIEWS.dashboard = async () => {
       h('div', { class: 'card c4' }, h('h2', {}, 'Study activity'), h('div', { class: 'stat' }, Math.round(dash.study_minutes / 60 * 10) / 10, h('small', {}, 'focus hours')),
         h('div', { class: 'muted' }, `${s.xp} XP · ${dash.concepts_tested}/${dash.concepts_total} concepts practiced`)),
       h('div', { class: 'card c4' }, h('h2', {}, 'Open misses', info('missed')), h('div', { class: 'stat' }, dash.open_missed), h('a', { href: '#missed' }, 'Open analytics')),
-      h('div', { class: 'card c4' }, h('h2', {}, 'Top error types', h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: 400, fontFamily: 'Inter' } }, 'last 60 days'), info('patterns')), dash.patterns.byCategory.length ? bars(dash.patterns.byCategory.slice(0, 4).map(x => ({ label: x.category.replace(/_/g, ' '), value: x.n, frac: x.n / dash.patterns.byCategory[0].n }))) : h('div', { class: 'empty' }, 'No classified errors yet.')),
+      h('div', { class: 'card c4' }, h('h2', {}, 'Top error types', h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: 400, fontFamily: 'Inter' } }, 'last 60 days'), info('patterns')), dash.patterns.byCategory.length ? bars(dash.patterns.byCategory.slice(0, 4).map(x => ({ label: catLabel(x.category), value: x.n, frac: x.n / dash.patterns.byCategory[0].n }))) : h('div', { class: 'empty' }, 'No classified errors yet.')),
     ));
 };
 // ---------- Resource bank: what's left in each ----------
@@ -702,7 +719,7 @@ function conceptSelect(id, value) {
 async function questionParts() {
   const gen = await api('/generated');
   const cats = new Set();
-  const catChips = h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip', role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, c.replace(/_/g, ' '))));
+  const catChips = h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip', role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, catLabel(c))));
   const v = id => document.getElementById(id).value;
   const logForm = h('form', { onsubmit: async e => { e.preventDefault();
     try {
@@ -722,7 +739,7 @@ async function questionParts() {
       h('div', {}, h('label', { for: 'l-key' }, 'Correct answer'), h('input', { id: 'l-key', maxlength: 4 }))),
     h('label', { for: 'l-why' }, 'My reasoning at the time'), h('textarea', { id: 'l-why' }),
     h('label', { for: 'l-note' }, 'Your own note on what it tested (no copied question text)'), h('input', { id: 'l-note' }),
-    h('label', {}, 'Error types (if missed)'), catChips,
+    h('label', {}, 'Error type (leave blank and it is read from your reasoning)'), catChips,
     h('div', { style: { marginTop: '12px' } }, h('button', { class: 'primary', type: 'submit' }, 'Log attempt')));
   const genForm = h('div', { class: 'row' }, conceptSelect('g-concept'), h('select', { id: 'g-mode', style: { width: 'auto' } }, ['discrete', 'passage', 'experimental', 'calculation', 'data'].map(m => h('option', {}, m))),
     h('select', { id: 'g-diff', style: { width: 'auto' } }, [1, 2, 3, 4, 5].map(n => h('option', { value: n, selected: n === 3 }, `difficulty ${n}`))),
@@ -757,25 +774,14 @@ function practiceItem(q) {
 // Rule-based 528 coaching, keyed by error category. No AI call; the tutor button is the optional Claude-login path.
 const COACH_528 = {
   content_gap: ['Calm: "I do not know this fact yet, so I will use what the passage gives me."', 'Name the missing fact, learn it once, and make one atomic Anki card for it.'],
-  retrieval_failure: ['"I have seen this. What is the one cue that unlocks it?"', 'Write the trigger word that should have recalled it. Card it as cue to fact.'],
-  conceptual_misunderstanding: ['Slow down on the mechanism, not the vocabulary.', 'State the rule in one sentence, then predict before reading the choices.'],
-  passage_comprehension: ['"What is the author or experiment actually claiming?"', 'Map each paragraph in five words before the questions. Go back to the line, do not answer from memory.'],
-  experimental_reasoning: ['Identify IV, DV, controls before anything else.', 'Ask what the result would look like if the hypothesis were false.'],
-  data_interpretation: ['Read axes, units and the legend first.', 'Point at the exact data cell that proves the answer before choosing.'],
-  mathematics: ['Estimate first, then compute.', 'Round aggressively and check the answer choices are spread enough to allow it.'],
-  equation_selection: ['"Which quantities are given, and which one is asked?"', 'Pick the equation whose variables match exactly. Write it before plugging in.'],
-  unit_conversion: ['Carry units through every line.', 'Do a units check on the final answer before picking.'],
-  misreading: ['Read the stem twice: what exactly is asked, any NOT or EXCEPT.', 'Underline the ask and restate it in your own words before the choices.'],
-  distractor_selection: ['"Is this choice true AND does it answer this question?"', 'Find the one word that makes your choice wrong. Distractors are often true but irrelevant.'],
-  overthinking: ['Answer the question asked, not a harder one.', 'If the simple reading works, take it. Outside knowledge only to fill a gap.'],
-  timing: ['Two passes: answer, flag, move.', 'Cap any single question at about 90 seconds, flag and return.'],
-  fatigue: ['Reset: breathe, sit up, re-read slowly.', 'Do this set length in a fresh block next time and compare accuracy.'],
-  carelessness: ['Before clicking, re-read the ask once.', 'Add a one-second check: does my choice answer the exact question?'],
-  guessing: ['A guess right is still a gap.', 'Turn it into a sure answer: learn the deciding fact and card it.'],
   logic_reasoning: ['Follow the argument step by step.', 'Write the premise and conclusion, then test each choice against them.'],
+  passage_comprehension: ['"What is the author or experiment actually claiming?"', 'Map each paragraph in five words before the questions. Go back to the line, do not answer from memory.'],
   question_comprehension: ['"What would a correct answer even look like?"', 'Predict the shape of the answer before reading the choices.'],
+  equation_math: ['"Which quantities are given, and which one is asked?"', 'Pick the equation whose variables match exactly. Write it before plugging in.'],
+  timing: ['Two passes: answer, flag, move.', 'Cap any single question at about 90 seconds, flag and return.'],
+  carelessness: ['Before clicking, re-read the ask once.', 'Add a one-second check: does my choice answer the exact question?'],
 };
-const coachFor = cats => { const list = (cats.length ? cats : ['conceptual_misunderstanding']).filter(c => COACH_528[c]);
+const coachFor = cats => { const list = (cats.length ? cats : ['content_gap']).filter(c => COACH_528[c]);
   return { mindset: list.map(c => COACH_528[c][0]).join(' '), logic: list.map(c => COACH_528[c][1]).join(' ') }; };
 
 VIEWS.missed = async () => {
@@ -818,7 +824,7 @@ VIEWS.missed = async () => {
       h('div', { class: 'c4' },
         fold('Log a question manually', parts.logForm),
         fold('Error patterns', h('div', {},
-          pat.byCategory.length ? bars(pat.byCategory.map(x => ({ label: x.category.replace(/_/g, ' '), value: x.n, frac: x.n / pat.byCategory[0].n }))) : h('div', { class: 'empty' }, 'None yet'),
+          pat.byCategory.length ? bars(pat.byCategory.map(x => ({ label: catLabel(x.category), value: x.n, frac: x.n / pat.byCategory[0].n }))) : h('div', { class: 'empty' }, 'None yet'),
           h('h3', {}, 'Recurring concepts'), pat.recurringConcepts.length ? pat.recurringConcepts.map(r => h('div', { class: 'row between' }, h('span', {}, r.name), h('span', { class: 'muted' }, `${r.misses} misses · ${r.resolved} resolved`))) : h('div', { class: 'empty' }, 'None yet'),
           h('h3', {}, 'Blind review', info('blind')), h('div', {}, pat.blindReview.reviewed ? `${pat.blindReview.corrected}/${pat.blindReview.reviewed} corrected on blind review` : 'Not used yet'))),
         fold('Original practice questions', parts.gen)))));
@@ -840,7 +846,7 @@ function crossExam(t) {
     const p = fl ? t.full_lengths : t;
     for (const b of bar.children) b.classList.toggle('on', (b.dataset.v === 'fl') === fl);
     body.replaceChildren(p.categories.length ? h('table', {}, h('tr', {}, h('th', {}, 'Category'), ...p.sessions.map(x => h('th', {}, x)), h('th', {}, 'Total')),
-      ...p.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, c.category.replace(/_/g, ' ')), ...p.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total))))
+      ...p.categories.map(c => h('tr', { style: c.streak >= 3 ? { fontWeight: 700 } : {} }, h('td', {}, catLabel(c.category)), ...p.sessions.map(x => h('td', {}, c.by_session[x] || '')), h('td', {}, c.total))))
       : h('div', { class: 'empty' }, fl ? 'No full-length misses logged yet. Sessions count as full lengths when their name has FL, full-length or sample test.' : 'No misses logged yet'));
   };
   bar.append(h('button', { class: 'chip', 'data-v': 'all', onclick: () => show(false) }, 'All sessions'), h('button', { class: 'chip', 'data-v': 'fl', onclick: () => show(true) }, `Full lengths (${t.full_lengths.sessions.length})`));
@@ -870,7 +876,8 @@ function answerLog(log) {
     h('div', { style: { marginTop: '8px' } },
       e.summary ? h('p', { class: 'muted' }, e.summary) : null,
       h('div', { class: 'row', style: { gap: '16px', flexWrap: 'wrap' } }, h('span', {}, `My answer: ${e.my_answer || '—'}`), h('span', {}, `Key: ${e.correct_answer || '—'}`),
-        h('span', {}, `Confidence: ${e.confidence ?? '—'}/4`), h('span', {}, `Time: ${e.seconds ? e.seconds + 's' : '—'}`), e.category ? h('span', {}, `Error: ${e.category.replace(/_/g, ' ')}`) : null),
+        h('span', {}, `Confidence: ${e.confidence ?? '—'}/4`), h('span', {}, `Time: ${e.seconds ? e.seconds + 's' : '—'}`), e.category ? h('span', {}, `Error: ${catLabels(e.category)}`) : null),
+      e.category === 'needs_reason' && e.missed_id ? reasonPicker(e.missed_id) : null,
       ...LBL.filter(([k]) => e.responses?.[k]).map(([k, l]) => h('div', { style: { marginTop: '8px' } }, h('b', {}, l), h('div', { style: { whiteSpace: 'pre-wrap' } }, e.responses[k]))),
       LBL.some(([k]) => e.responses?.[k]) ? null : h('div', { class: 'muted', style: { marginTop: '8px' } }, 'No reasoning written for this one.')));
   const draw = f => { bar.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c.dataset.f === f)); const shown = log.filter(e => !f || e.result === f); listEl.replaceChildren(...shown.map(row), shown.length ? '' : h('div', { class: 'empty' }, 'Nothing in this filter.')); };
@@ -991,7 +998,7 @@ function missedCard(m, target, dueItem) {
     f('path_to_correct', 'What would have led me to the right answer?'),
     f('corrected_understanding', 'Corrected understanding (required)'), f('takeaway', 'One-line takeaway'),
     h('label', {}, 'Error types (required, pick all that apply)'),
-    h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip' + (cats.has(c) ? ' on' : ''), role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, c.replace(/_/g, ' ')))),
+    h('div', { class: 'chips' }, META.error_categories.map(c => h('span', { class: 'chip' + (cats.has(c) ? ' on' : ''), role: 'button', tabindex: 0, onclick: e => { cats.has(c) ? cats.delete(c) : cats.add(c); e.target.classList.toggle('on'); } }, catLabel(c)))),
     h('div', { class: 'row', style: { marginTop: '12px' } },
       h('button', { class: 'primary', 'data-save': '1', onclick: async () => {
         const b = { categories: [...cats] };
@@ -1026,7 +1033,7 @@ function missedCard(m, target, dueItem) {
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
       h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
-      h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag' }, c.replace(/_/g, ' '))), h('span', { class: 'tag ' + st[0] }, st[1]))), dueItem && !m.concept_id ? tagRow(m, dueItem.suggestions || []) : null, quick, body);
+      h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag', 'data-testid': 'miss-type', title: m.category_source === 'auto' ? 'Read from your own note. Change it under Full diagnosis.' : '' }, catLabel(c))), h('span', { class: 'tag ' + st[0] }, st[1]))), dueItem && !m.concept_id ? tagRow(m, dueItem.suggestions || []) : null, m.needs_reason ? reasonPicker(m.id) : null, quick, body);
   keepDraft(card, m, cats);
   return card;
 }
@@ -1426,7 +1433,7 @@ VIEWS.reports = async () => {
       h('div', { class: 'card c6' }, h('h2', {}, 'Anki retention'), r.anki.retention != null ? h('p', {}, h('b', {}, pct(r.anki.retention, 1)), ` of ${r.anki.n} review answers passed`, r.anki.prev.retention != null ? ` (before: ${pct(r.anki.prev.retention, 1)})` : '') : h('div', { class: 'empty' }, 'No retention figure yet.'),
         r.anki.weekly.filter(w => w.n).length >= 2 ? lineChart(r.anki.weekly.filter(w => w.n).map(w => ({ x: fmtDate(w.start), y: w.retention * 100 })), { min: 50, max: 100 }) : null, note(r.anki.note)),
       h('div', { class: 'card c6' }, h('h2', {}, 'Error types'), r.errors.categories.length ? h('table', {}, h('tr', {}, ['Type', 'Now', 'Before', 'Shift'].map(x => h('th', {}, x))),
-        r.errors.categories.slice(0, 10).map(c => h('tr', {}, h('td', {}, c.category.replace(/_/g, ' ')), h('td', {}, c.n), h('td', { class: 'muted' }, c.prev_n), h('td', { class: c.delta > 0 ? 'bad' : c.delta < 0 ? 'good' : 'muted' }, `${c.delta > 0 ? '+' : ''}${c.delta}`)))) : h('div', { class: 'empty' }, 'No classified misses yet.'), note(r.errors.note)),
+        r.errors.categories.slice(0, 10).map(c => h('tr', {}, h('td', {}, catLabel(c.category)), h('td', {}, c.n), h('td', { class: 'muted' }, c.prev_n), h('td', { class: c.delta > 0 ? 'bad' : c.delta < 0 ? 'good' : 'muted' }, `${c.delta > 0 ? '+' : ''}${c.delta}`)))) : h('div', { class: 'empty' }, 'No classified misses yet.'), note(r.errors.note)),
       h('div', { class: 'card c6' }, h('h2', {}, 'Full-length scores', eyeButton()), r.full_lengths.in_period.length ? h('table', {}, h('tr', {}, ['Date', 'Exam', 'Total', 'CP', 'CARS', 'BB', 'PS'].map(x => h('th', {}, x))),
         r.full_lengths.in_period.map(e => h('tr', {}, h('td', {}, fmtDate(e.taken_on)), h('td', {}, `${e.provider}${e.name ? ' ' + e.name : ''}`), h('td', {}, scoreSpan(e.total)), ...['cp', 'cars', 'bb', 'ps'].map(k => h('td', {}, scoreSpan(e[k])))))) : h('div', { class: 'empty' }, 'No full-length in this period.'),
         r.full_lengths.latest_delta ? h('p', {}, 'Change vs previous full-length: ', h('b', { class: r.full_lengths.latest_delta.total >= 0 ? 'good' : 'bad' }, scoreSpan(`${r.full_lengths.latest_delta.total > 0 ? '+' : ''}${r.full_lengths.latest_delta.total}`)), ' (', scoreSpan(r.full_lengths.latest_delta.from_total), ` on ${fmtDate(r.full_lengths.latest_delta.from)})`) : null,
@@ -2278,9 +2285,10 @@ async function weekErrorsCard() {
   const w = await api('/errors/week');
   return h('div', { class: 'card', style: { marginTop: '16px' }, 'data-testid': 'week-errors' }, h('h2', {}, "This week's top error types"),
     w.tags.length ? w.tags.map(t => h('div', { style: { marginBottom: '8px' } },
-      h('div', { class: 'row between' }, h('b', {}, t.category.replace(/_/g, ' ')), h('span', { class: 'muted' }, `${t.count} miss${t.count === 1 ? '' : 'es'}`)),
+      h('div', { class: 'row between' }, h('b', {}, catLabel(t.category)), h('span', { class: 'muted' }, `${t.count} miss${t.count === 1 ? '' : 'es'}`)),
       ...t.takeaways.map(x => h('div', { class: 'why' }, x))))
-      : h('div', { class: 'empty' }, 'No tagged misses this week'));
+      : h('div', { class: 'empty' }, 'No tagged misses this week'),
+    w.needs_reason ? h('a', { href: '#missed', 'data-testid': 'week-needs-reason' }, `${w.needs_reason} miss${w.needs_reason === 1 ? ' needs' : 'es need'} your reason`) : null);
 }
 const sessOrder = (date, steps) => {
   let o = []; try { o = JSON.parse(localStorage.getItem('sess-order-' + date) || '[]'); } catch {}
