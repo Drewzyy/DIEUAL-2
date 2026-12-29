@@ -351,3 +351,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.75: Sync XP reconciles per device, stable device id, tracker text dates, CSV tracker detection, classify from student fields only, idem_key double-submit guard, newest-wins merges, reflection tombstones
 - 0.15.76: Sync: copied folders get their own id, stale files can't wipe XP, generated questions keyed by uid
 - 0.15.77: Exam timer survives reload, focus timer persists, keyboard chips, safer old-id seeding, highlight normalizing
+- 0.15.78: undoing a plan item delete no longer double-awards XP, a second tab follows the timer, repeated focus blocks update, old own sync files are not double counted, clearer tracker report

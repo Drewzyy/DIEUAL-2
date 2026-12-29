@@ -114,7 +114,7 @@ export function parseTracker(buf) {
 
 export function importTracker(db, buf, { vaultDir } = {}) {
   const p = parseTracker(buf);
-  const rep = { graded: p.rows.length, added: 0, already_present: 0, concept_mapped: 0, topic_only: 0, unmapped: {}, misses: 0, diagnosed: 0,
+  const rep = { graded: p.rows.length, added: 0, already_present: 0, concept_mapped: 0, topic_only: 0, unmapped: {}, misses: 0, review_added: 0, diagnosed: 0,
     by_source: {}, by_result: { Y: 0, G: 0, N: 0 }, categories: {}, skipped: p.skipped, time_warnings: p.timeWarnings, date_warnings: p.dateWarnings, strategies_note: null };
   tx(db, () => {
     for (const r of p.rows) {
@@ -141,8 +141,10 @@ export function importTracker(db, buf, { vaultDir } = {}) {
         rep.added++;
       }
       if (r.result === 'Y' && !r.miss) { // clean correct answers still get a 528 tune-up slot
-        if (!db.prepare('SELECT 1 FROM missed_review WHERE uid=? OR attempt_id=?').get(mUid, aid))
+        if (!db.prepare('SELECT 1 FROM missed_review WHERE uid=? OR attempt_id=?').get(mUid, aid)) {
           db.prepare(`INSERT INTO missed_review(attempt_id,uid,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(aid, mUid);
+          rep.review_added++;
+        }
         continue;
       }
       rep.misses++;
@@ -154,6 +156,7 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       if (!mr) {
         const id = Number(db.prepare(`INSERT INTO missed_review(attempt_id,uid,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(aid, mUid).lastInsertRowid);
         mr = db.prepare('SELECT * FROM missed_review WHERE id=?').get(id);
+        rep.review_added++;
       }
       // fill only empty fields: never overwrite a diagnosis edited in the app
       const why = mr.why_wrong || r.err, fix = mr.corrected_understanding || r.keyLogic, take = mr.takeaway || r.fix;

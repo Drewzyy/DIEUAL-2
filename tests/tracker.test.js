@@ -45,6 +45,7 @@ test('import: no invented confidence, guesses and tagged-correct rows go to revi
   assert.deepEqual(r.by_result, { Y: 2, G: 1, N: 3 });
   assert.equal(r.added, 6);
   assert.equal(r.misses, 5); // 3 N + 1 G + 1 Y tagged "Time"
+  assert.equal(r.review_added, db.prepare('SELECT count(*) n FROM missed_review').get().n, 'the report count is the stored one');
   const conf = db.prepare('SELECT confidence, count(*) n FROM question_attempt GROUP BY confidence').all().map(x => ({ ...x }));
   assert.deepEqual(conf, [{ confidence: null, n: 5 }, { confidence: 1, n: 1 }]);
   const em = S.listMissed(db).find(m => m.why_wrong === 'forgot 1/R sum');

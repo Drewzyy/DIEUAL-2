@@ -560,12 +560,19 @@ export function examTrajectory(db) {
 export function saveSession(db, b) {
   need(b.started_at, 'started_at required');
   // the same block sent twice (a timer restored after a reload, or two tabs) is one session
-  const dup = db.prepare('SELECT id FROM study_session WHERE started_at=? AND kind=? AND task IS ?').get(b.started_at, b.kind || 'focus', b.task || null);
-  if (dup) return dup.id;
-  const id = Number(db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed) VALUES (?,?,?,?,?,?,?)')
-    .run(b.started_at, b.ended_at || null, b.kind || 'focus', b.task || null, b.planned_minutes || null, b.interruptions || 0, b.completed ? 1 : 0).lastInsertRowid);
-  const mins = b.ended_at ? (new Date(b.ended_at) - new Date(b.started_at)) / 60000 : 0;
-  if (b.completed && mins >= 20) awardXp(db, 'focus_session', 5, `session:${id}`);
+  const dup = db.prepare('SELECT id, ended_at, completed FROM study_session WHERE started_at=? AND kind=? AND task IS ?').get(b.started_at, b.kind || 'focus', b.task || null);
+  let id = dup?.id, ended = b.ended_at || null, completed = b.completed ? 1 : 0;
+  if (dup) {
+    // the later of the two wins; an older copy arriving late changes nothing, and a completed block stays completed
+    const later = ended && (!dup.ended_at || new Date(ended) > new Date(dup.ended_at));
+    if (!later) ended = dup.ended_at;
+    completed = Math.max(completed, dup.completed || 0);
+    if (later || completed !== dup.completed) db.prepare('UPDATE study_session SET ended_at=?, completed=?, planned_minutes=coalesce(?, planned_minutes), interruptions=max(?, coalesce(interruptions,0)) WHERE id=?')
+      .run(ended, completed, (later && b.planned_minutes) || null, b.interruptions || 0, id);
+  } else id = Number(db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed) VALUES (?,?,?,?,?,?,?)')
+    .run(b.started_at, ended, b.kind || 'focus', b.task || null, b.planned_minutes || null, b.interruptions || 0, completed).lastInsertRowid);
+  const mins = ended ? (new Date(ended) - new Date(b.started_at)) / 60000 : 0;
+  if (completed && mins >= 20) awardXp(db, 'focus_session', 5, `session:${id}`);
   return id;
 }
 

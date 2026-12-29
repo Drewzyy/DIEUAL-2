@@ -260,7 +260,7 @@ VIEWS.dashboard = async () => {
     h('div', { class: 'grid' },
       h('div', { class: 'card c3' }, h('h2', {}, 'Latest full-length', info('readiness'), eyeButton()), h('div', { class: 'stat' }, scoreSpan(latest?.total), latest ? h('small', {}, fmtDate(latest.taken_on)) : null),
         h('div', { class: 'muted' }, PROFILE.target_score && latest ? [scoreSpan(PROFILE.target_score - latest.total > 0 ? `${PROFILE.target_score - latest.total} below` : 'at or above'), ' target'] : `${ex.exams.length} logged`)),
-      h('div', { class: 'card c3' }, h('h2', {}, 'Questions'), h('div', { class: 'stat' }, a.n || 0, h('small', {}, a.n ? pct(a.k / a.n) + ' correct' : '')), h('div', { class: 'muted' }, `${a.week || 0} this week · `, h('a', { href: '#reports', id: 'dash-report-link' }, 'Weekly report'))),
+      h('div', { class: 'card c3' }, h('h2', {}, 'Questions'), h('div', { class: 'stat' }, a.n || 0, ' ', h('small', {}, a.n ? pct(a.k / a.n) + ' correct' : '')), h('div', { class: 'muted' }, `${a.week || 0} this week · `, h('a', { href: '#reports', id: 'dash-report-link' }, 'Weekly report'))),
       h('div', { class: 'card c3' }, h('h2', {}, 'Anki retention', info('anki')), h('div', { class: 'stat' }, pct(anki.retention_30d), h('small', {}, '30d')), h('div', { class: 'muted' }, anki.total ? `${anki.due_known ? `${anki.due_today} due · ` : ''}${anki.total} cards` : 'Not synced')),
       h('div', { class: 'card c3' }, h('h2', {}, 'Streak', info('streak')), h('div', { class: 'stat' }, s.streak, h('small', {}, `days · L${s.level}`)),
         h('div', { class: 'week', style: { marginTop: '6px' } }, s.last7.map(x => h('span', { class: x.active ? 'on' : '', title: x.date }, 'SMTWTFS'[new Date(x.date + 'T12:00:00').getDay()])))),
@@ -2003,7 +2003,8 @@ function trackerReportList(r) {
     h('li', {}, `${r.graded} graded questions read: ${r.by_result.Y} correct, ${r.by_result.G} guessed, ${r.by_result.N} incorrect`),
     h('li', {}, `${r.added} new, ${r.already_present} already in the app`),
     h('li', {}, `Sources: ${Object.entries(r.by_source).map(([k, v]) => `${k} ${v}`).join(', ')}`),
-    h('li', {}, `${r.misses} misses and shaky answers in Missed Questions; ${r.diagnosed} already diagnosed from your sheet`),
+    h('li', {}, `${r.review_added} new entr${r.review_added === 1 ? 'y' : 'ies'} in Missed Questions (misses, shaky answers and correct answers to tune up)`),
+    h('li', {}, `${r.misses} misses and shaky answers in the sheet; ${r.diagnosed} of them diagnosed from your sheet`),
     h('li', {}, `Matched to a specific concept: ${r.concept_mapped}; to an AAMC category only: ${r.topic_only}. Your topic label is kept on every question.`),
     r.unmapped.length ? h('li', { class: 'warn' }, `Not matched (too broad or ambiguous): ${r.unmapped.map(u => `${u.label} (${u.n})`).join(', ')}`) : null,
     r.skipped.length ? h('li', { class: 'warn' }, `Skipped ${r.skipped.length} row(s): ${r.skipped.slice(0, 8).join('; ')}`) : null,
@@ -2243,6 +2244,15 @@ try {
   else localStorage.removeItem(TIMER_KEY);
 } catch {}
 addEventListener('pagehide', persistTimer);
+// Another tab changed the timer: follow it, and do not write our old copy back over it.
+function adoptTimer(raw) {
+  let o = null; try { o = JSON.parse(raw); } catch {}
+  for (const k of TIMER_FIELDS) SESS[k] = o?.[k] ?? (k === 'title' ? '' : k === 'total' ? 0 : k === 'over' ? false : null);
+  timerSaved = o?.tkey ? raw : null;
+  if (!SESS.endsAt) setFocus(false);
+  SESS.paint?.(); updateMini();
+}
+addEventListener('storage', e => { if (e.key === TIMER_KEY || e.key === null) adoptTimer(e.key ? e.newValue : null); });
 const speak = text => { try { if (SESS.mute || !('speechSynthesis' in window)) return; speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); } catch {} };
 const sessLeft = () => SESS.endsAt ? Math.max(0, Math.ceil((SESS.endsAt - Date.now()) / 1000)) : SESS.pausedLeft || 0;
 function startTimer(st, total, left = total) {
@@ -2260,6 +2270,9 @@ function updateMini() {
 }
 function sessTick() {
   if (SESS.endsAt && Date.now() >= SESS.endsAt) {
+    // a tab that missed the change must not end a timer another tab has since paused or replaced
+    let raw = null, o = null; try { raw = localStorage.getItem(TIMER_KEY); o = JSON.parse(raw); } catch {}
+    if (o && (o.started !== SESS.started || (!o.over && !o.endsAt))) return adoptTimer(raw);
     SESS.endsAt = null; SESS.pausedLeft = 0; SESS.over = true; setFocus(false);
     if (current !== 'session') toast(`Time: ${SESS.title}`);
     speak('Time. Finished, keep going, or move on?');
@@ -2374,7 +2387,6 @@ async function deleteStep(date, x) {
   undoToast(`Deleted: ${row.label}`, async () => {
     const n = await api('/plan/item', { method: 'POST', body: { date: row.date, label: row.label, cat: row.cat, after: same[at - 1]?.id ?? null, from: row.id } });
     if (row.date === date) await api('/plan/reorder', { method: 'PUT', body: { date, ids: same.map(i => i.id === row.id ? n.id : i.id) } });
-    if (row.done_at) await api('/plan/item/' + n.id, { method: 'PUT', body: { done: true } });
     const key = `plan:${n.id}`; // the restored item has a new id: carry its saved position and timer over
     try { const o = JSON.parse(localStorage.getItem('sess-order-' + date) || '[]'); localStorage.setItem('sess-order-' + date, JSON.stringify(o.map(k => k === x.key ? key : k))); } catch {}
     if (SESS.tkey === x.key) SESS.tkey = key;

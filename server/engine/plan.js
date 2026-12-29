@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { tx } from '../db.js';
+import { tx, getMeta, setMeta } from '../db.js';
 import { parseCommandCenter } from './planImport.js';
 import { getProfile, updateProfile, today as isoToday, awardXp, dropXp, amount, countTowardQbank, isDate, examBefore } from './services.js';
 import { SYNC_DIR } from './sync.js';
@@ -24,6 +24,21 @@ const DEFAULT_MOODS = [
 export const itemUid = (date, idx, label) => crypto.createHash('sha1').update(`${date}|${idx}|${label}`).digest('hex').slice(0, 32);
 const legacyKey = (label, idx) => label ? `${label.replace(/\s+/g, '_')}__${idx}` : null; // original page's itemKey()
 
+// Deleting a done item takes its XP back. The row is kept here so that undoing the delete puts the same one back (date and points).
+const stashKey = uid => `xp_removed:${uid}`;
+function takeXp(db, uid) {
+  const ref = `plan:${uid}`;
+  const x = db.prepare("SELECT occurred_at,kind,points FROM xp_event WHERE ref=?1 OR ref GLOB ?1||'@*' ORDER BY ref=?1 DESC LIMIT 1").get(ref);
+  if (x) setMeta(db, stashKey(uid), JSON.stringify(x));
+  dropXp(db, ref);
+}
+function restoreXp(db, from, to) {
+  const x = JSON.parse(getMeta(db, stashKey(from)) || 'null');
+  if (!x) return;
+  db.prepare('INSERT OR IGNORE INTO xp_event(occurred_at,kind,points,ref) VALUES (?,?,?,?)').run(x.occurred_at, x.kind, x.points, `plan:${to}`);
+  db.prepare('DELETE FROM app_meta WHERE key=?').run(stashKey(from));
+}
+
 /** Load parsed plan into the DB. Replaces plan structure but keeps completion state of identical items. */
 export function loadPlan(db, plan) {
   return tx(db, () => {
@@ -38,6 +53,7 @@ export function loadPlan(db, plan) {
       d.items.forEach((it, i) => {
         const uid = itemUid(d.date, i, it.label), k = keep.get(uid);
         insI.run(uid, d.date, i, it.label, it.cat, legacyKey(d.label, i), k?.done_at ?? null, k?.updated_at ?? null, k?.actual ?? null, k?.counted ?? 0);
+        if (k?.done_at) restoreXp(db, uid, uid); // a re-import brings removed items back
         items++;
       });
     }
@@ -213,10 +229,12 @@ export function addPlanItem(db, { date, label = '', cat = null, after = null, fr
     else idx = (db.prepare('SELECT max(idx) m FROM plan_item WHERE date=?').get(date)?.m ?? -1) + 1;
     const uid = itemUid(date, idx, label + '|user|' + crypto.randomBytes(6).toString('hex'));
     const r = db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW_SQL})`).run(uid, date, idx, label, cat);
-    // undoing a delete: the recorded amount moves to the new row, so it is not added to a question bank a second time
-    if (from != null && db.prepare("SELECT 1 FROM plan_item WHERE id=? AND status='dropped'").get(from)) {
-      db.prepare('UPDATE plan_item SET (actual, counted) = (SELECT actual, counted FROM plan_item WHERE id=?) WHERE id=?').run(from, r.lastInsertRowid);
-      db.prepare(`UPDATE plan_item SET actual=NULL, counted=0, updated_at=${NOW_SQL} WHERE id=?`).run(from);
+    // undoing a delete: the tick, its XP and the recorded amount move to the new row, so nothing is earned or counted a second time
+    const old = from != null && db.prepare("SELECT uid FROM plan_item WHERE id=? AND status='dropped'").get(from);
+    if (old) {
+      db.prepare('UPDATE plan_item SET (done_at, actual, counted) = (SELECT done_at, actual, counted FROM plan_item WHERE id=?) WHERE id=?').run(from, r.lastInsertRowid);
+      db.prepare(`UPDATE plan_item SET done_at=NULL, actual=NULL, counted=0, updated_at=${NOW_SQL} WHERE id=?`).run(from);
+      restoreXp(db, old.uid, uid);
     }
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(r.lastInsertRowid);
   });
@@ -245,8 +263,13 @@ export function movePlanItemToDay(db, id, date) {
   return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
 }
 export function removePlanItem(db, id) {
-  const r = db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='removed by you', updated_at=${NOW_SQL} WHERE id=?`).run(id);
-  return r.changes ? { ok: true } : null;
+  return tx(db, () => {
+    const it = db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id);
+    if (!it) return null;
+    db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='removed by you', updated_at=${NOW_SQL} WHERE id=?`).run(id);
+    takeXp(db, it.uid);
+    return { ok: true };
+  });
 }
 export function reorderPlanItems(db, date, ids) {
   if (!Array.isArray(ids)) throw bad('ids array required');

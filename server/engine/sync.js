@@ -78,12 +78,19 @@ function exportXp(db) {
 const TAKEN_BACK = {
   attempt: 'SELECT 1 FROM question_attempt WHERE uid=? AND NOT (correct=1 AND coalesce(confidence,0)>=3)',
   task: `SELECT 1 FROM mission_task WHERE uid=? AND done=0 AND updated_at>'${UNTOUCHED}'`,
-  plan: 'SELECT 1 FROM plan_item WHERE uid=? AND done_at IS NULL',
+  plan: "SELECT 1 FROM plan_item WHERE uid=? AND (done_at IS NULL OR status='dropped')",
 };
+// Versions up to 0.15.74 sent bare row numbers and took a new id when the hostname changed, so a file without a nonce may be our own old
+// one. Another device's row never has our ref, kind AND second, so such a row is the same event and is not counted again.
+const sameAsOurs = (db, x) => !!db.prepare('SELECT 1 FROM xp_event WHERE ref=? AND kind=? AND occurred_at=?').get(x.ref, x.kind, x.occurred_at);
+const isBare = x => /^\w+:\d+$/.test(x.ref);
+/** True when every bare-numbered XP row of a file is one of our own (and there is at least one). */
+const ownOldLedger = (db, ledger) => { const bare = (ledger || []).filter(isBare); return bare.length > 0 && bare.every(x => sameAsOurs(db, x)); };
 /** Make what is held for one device equal to its ledger. Returns true when anything differed. */
 function replaceXp(db, device, ledger, dead) {
   const want = new Map();
   for (const x of ledger) {
+    if (isBare(x) && sameAsOurs(db, x)) continue;
     const m = /^(\w+):(.+)$/.exec(x.ref), table = m && XP_REF[m[1]];
     let ref = x.ref;
     if (m && TAKEN_BACK[m[1]] && db.prepare(TAKEN_BACK[m[1]]).get(m[2])) continue;
@@ -226,6 +233,8 @@ export function importSyncFiles(db, vaultDir, { force = false } = {}) {
         report.push({ device: snap.device, name: snap.name, added: 0, updated: 0 });
         continue;
       }
+      // checked before merging, against what we held on our own
+      if (!nonce && ownOldLedger(db, snap.xp)) setMeta(db, 'device_rotated', JSON.stringify({ ...rotatedIds(db), [snap.device]: new Date().toISOString() }));
       const counts = mergeSnapshot(db, snap);
       db.prepare(`INSERT INTO sync_device(device,name,file_mtime,last_import,exported_at) VALUES (?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET
         name=excluded.name,file_mtime=excluded.file_mtime,last_import=excluded.last_import,exported_at=excluded.exported_at`).run(snap.device, snap.name, mtime, new Date().toISOString(), snap.exported_at);
@@ -388,7 +397,7 @@ export function mergeSnapshot(db, s) {
       // A file from an older version has no status: only its ticks apply, so it can't undo a move or removal made here.
       const full = it.status != null;
       const l = db.prepare('SELECT updated_at, done_at, status FROM plan_item WHERE uid=?').get(it.uid);
-      const unticked = () => { if (l.done_at && !it.done_at) dropXp(db, `plan:${it.uid}`); };
+      const unticked = () => { if ((l.done_at && !it.done_at) || (full && it.status === 'dropped')) dropXp(db, `plan:${it.uid}`); };
       if (!l) {
         if (!db.prepare('SELECT 1 FROM plan_day WHERE date=?').get(it.date)) continue;
         db.prepare('INSERT INTO plan_item(uid,date,idx,label,cat,source_key,done_at,updated_at,status,orig_date,status_note,actual,counted) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')

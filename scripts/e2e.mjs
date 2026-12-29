@@ -974,6 +974,27 @@ try {
     assert.equal(count(), had + 1);
   });
 
+  await step('a second tab follows a pause and does not restart or overwrite it', async () => {
+    await papi('POST', '/plan/item', { date: (await papi('GET', '/session/today')).date, label: 'Two tabs' });
+    const ctx = await browser.newContext(), page = await ctx.newPage(); // two tabs of one browser share localStorage
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(base + '/#session'); await page.waitForSelector('[data-testid=session-step] .ring');
+    await page.click('[data-testid=session-start]');
+    await page.waitForFunction(() => localStorage.getItem('sess-timer'));
+    const other = await ctx.newPage();
+    await other.goto(base + '/#session'); await other.waitForSelector('[data-testid=session-start]:text-is("Pause")');
+    await page.waitForFunction(() => Math.ceil((SESS.endsAt - Date.now()) / 1000) < SESS.total); // a pause in the first second reads as Start
+    await page.click('[data-testid=session-start]'); // pause in the first tab
+    await other.waitForSelector('[data-testid=session-start]:text-is("Resume")');
+    const stored = await page.evaluate(() => localStorage.getItem('sess-timer'));
+    // a tab that missed the event and reaches zero leaves the paused timer alone
+    await other.evaluate(() => { SESS.endsAt = Date.now() - 1; SESS.pausedLeft = null; });
+    await other.waitForSelector('[data-testid=session-start]:text-is("Resume")'); // the tick reads the stored pause back
+    assert.equal(await page.evaluate(() => localStorage.getItem('sess-timer')), stored);
+    assert.equal(await other.evaluate(() => SESS.over), false);
+    await ctx.close();
+  });
+
   assert.deepEqual(errors, [], 'browser console errors');
   console.log(`\n${passed} e2e steps passed; screenshots in ${shots}`);
 } finally { await browser.close(); app.server.close(); }
