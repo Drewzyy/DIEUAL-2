@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tx, getMeta, setMeta } from '../db.js';
 import { parseCommandCenter } from './planImport.js';
-import { getProfile, updateProfile, today as isoToday, awardXp, dropXp, amount, countTowardQbank, isDate, examBefore } from './services.js';
+import { getProfile, updateProfile, today as isoToday, awardXp, dropXp, xpRoom, amount, countTowardQbank, isDate, examBefore } from './services.js';
 import { SYNC_DIR } from './sync.js';
 import { importArsenal, importStratNotes, looksLikeStratNotes } from './arsenal.js';
 
@@ -26,6 +26,7 @@ const legacyKey = (label, idx) => label ? `${label.replace(/\s+/g, '_')}__${idx}
 
 // Deleting a done item takes its XP back. The row is kept here so that undoing the delete puts the same one back (date and points).
 const stashKey = uid => `xp_removed:${uid}`;
+const restoredKey = uid => `restored:${uid}`; // set when a delete is undone, so it is undone only once
 function takeXp(db, uid) {
   const ref = `plan:${uid}`;
   const x = db.prepare("SELECT occurred_at,kind,points FROM xp_event WHERE ref=?1 OR ref GLOB ?1||'@*' ORDER BY ref=?1 DESC LIMIT 1").get(ref);
@@ -35,7 +36,9 @@ function takeXp(db, uid) {
 function restoreXp(db, from, to) {
   const x = JSON.parse(getMeta(db, stashKey(from)) || 'null');
   if (!x) return;
-  db.prepare('INSERT OR IGNORE INTO xp_event(occurred_at,kind,points,ref) VALUES (?,?,?,?)').run(x.occurred_at, x.kind, x.points, `plan:${to}`);
+  // the daily cap still applies to the day it was earned: other tasks may have filled it since the delete
+  const points = Math.min(x.points, xpRoom(db, x.kind, x.occurred_at));
+  if (points) db.prepare('INSERT OR IGNORE INTO xp_event(occurred_at,kind,points,ref) VALUES (?,?,?,?)').run(x.occurred_at, x.kind, points, `plan:${to}`);
   db.prepare('DELETE FROM app_meta WHERE key=?').run(stashKey(from));
 }
 
@@ -118,6 +121,8 @@ export function importProgress(db, json) {
 }
 
 export function setItemDone(db, id, done) {
+  // a deleted item must not earn XP again (undoing the delete would then count it twice)
+  if (db.prepare("SELECT 1 FROM plan_item WHERE id=? AND status='dropped'").get(id)) throw Object.assign(new Error('this item was deleted'), { status: 409 });
   const r = db.prepare("UPDATE plan_item SET done_at = CASE WHEN ? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(done ? 1 : 0, id);
   if (!r.changes) return null;
   const ref = `plan:${db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id).uid}`;
@@ -140,7 +145,7 @@ export function setPlanActual(db, id, value) {
     const counted = countTowardQbank(db, questions ? it.label : null, it.counted, actual);
     db.prepare("UPDATE plan_item SET actual=?, counted=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(actual, counted, id);
     const planned = plannedCount(it.label);
-    if (planned && actual >= planned && !it.done_at) setItemDone(db, id, true);
+    if (planned && actual >= planned && !it.done_at && it.status !== 'dropped') setItemDone(db, id, true);
     return db.prepare('SELECT * FROM plan_item WHERE id=?').get(id);
   });
 }
@@ -222,6 +227,8 @@ export function addPlanItem(db, { date, label = '', cat = null, after = null, fr
   if (!isDate(date)) throw bad('date must be a real date (YYYY-MM-DD)');
   label = String(label).slice(0, 500);
   return tx(db, () => {
+    const src = from != null ? db.prepare('SELECT uid, status FROM plan_item WHERE id=?').get(from) : null;
+    if (src && getMeta(db, restoredKey(src.uid))) throw Object.assign(new Error('this item was already restored'), { status: 409 });
     db.prepare('INSERT OR IGNORE INTO plan_day(date) VALUES (?)').run(date);
     let idx;
     const a = after != null ? db.prepare('SELECT idx FROM plan_item WHERE id=? AND date=?').get(after, date) : null;
@@ -230,8 +237,9 @@ export function addPlanItem(db, { date, label = '', cat = null, after = null, fr
     const uid = itemUid(date, idx, label + '|user|' + crypto.randomBytes(6).toString('hex'));
     const r = db.prepare(`INSERT INTO plan_item(uid,date,idx,label,cat,updated_at) VALUES (?,?,?,?,?,${NOW_SQL})`).run(uid, date, idx, label, cat);
     // undoing a delete: the tick, its XP and the recorded amount move to the new row, so nothing is earned or counted a second time
-    const old = from != null && db.prepare("SELECT uid FROM plan_item WHERE id=? AND status='dropped'").get(from);
+    const old = src?.status === 'dropped' ? src : null;
     if (old) {
+      setMeta(db, restoredKey(old.uid), uid);
       db.prepare('UPDATE plan_item SET (done_at, actual, counted) = (SELECT done_at, actual, counted FROM plan_item WHERE id=?) WHERE id=?').run(from, r.lastInsertRowid);
       db.prepare(`UPDATE plan_item SET done_at=NULL, actual=NULL, counted=0, updated_at=${NOW_SQL} WHERE id=?`).run(from);
       restoreXp(db, old.uid, uid);
@@ -264,8 +272,9 @@ export function movePlanItemToDay(db, id, date) {
 }
 export function removePlanItem(db, id) {
   return tx(db, () => {
-    const it = db.prepare('SELECT uid FROM plan_item WHERE id=?').get(id);
+    const it = db.prepare('SELECT uid, status FROM plan_item WHERE id=?').get(id);
     if (!it) return null;
+    if (it.status !== 'dropped') db.prepare('DELETE FROM app_meta WHERE key=?').run(restoredKey(it.uid)); // a fresh delete can be undone once
     db.prepare(`UPDATE plan_item SET status='dropped', orig_date=coalesce(orig_date,date), status_note='removed by you', updated_at=${NOW_SQL} WHERE id=?`).run(id);
     takeXp(db, it.uid);
     return { ok: true };

@@ -634,10 +634,21 @@ export function backup(db, dir, label = 'auto') {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const out = path.join(dir, `ascend-${label}-${stamp}.sqlite`);
   db.prepare('VACUUM INTO ?').run(out);
-  // keep the 20 most recent backups
-  const files = fs.readdirSync(dir).filter(f => f.endsWith('.sqlite')).sort();
-  for (const f of files.slice(0, Math.max(0, files.length - 20))) fs.unlinkSync(path.join(dir, f));
+  pruneBackups(dir);
   return out;
+}
+
+/** Keep the 20 newest backups by time (not by name, which groups by label). The newest pre-migration copy is always one of them. */
+export function pruneBackups(dir, keep = 20) {
+  const when = f => { // the stamp in the name survives copying the folder; mtime covers other files
+    const m = /(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z\.sqlite$/.exec(f);
+    return m ? Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : fs.statSync(path.join(dir, f)).mtimeMs;
+  };
+  const files = fs.readdirSync(dir).filter(f => f.endsWith('.sqlite')).map(f => [f, when(f)]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  const safe = files.find(f => f.startsWith('ascend-pre-migration-'));
+  const kept = new Set(safe ? [safe] : []);
+  for (const f of files) if (kept.size < keep) kept.add(f);
+  for (const f of files) if (!kept.has(f)) fs.unlinkSync(path.join(dir, f));
 }
 
 export function getMeta(db, key) {

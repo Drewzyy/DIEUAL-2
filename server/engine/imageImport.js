@@ -58,7 +58,15 @@ export async function importImage(db, { name = 'image', buf }, { vaultDir, run, 
   }
   if (!vaultDir) return { kind: 'image_text', detected: 'an image with text', file: name, text, report: { note: null } };
   const stamp = now.toISOString().slice(0, 19).replace(/[:T]/g, '-');
-  const safe = name.replace(/\.\w+$/, '').replace(/[^\w -]+/g, '').trim().slice(0, 60) || 'image';
-  const note = writeNewNote(vaultDir, `Inbox/${stamp} ${safe}.md`, `# ${safe}\n\nTranscribed from ${name} on ${now.toISOString().slice(0, 10)}.\n\n${text}\n`);
+  // letters and digits of any script, at most 180 bytes so the file name stays within the system limit
+  let safe = [...name.replace(/\.\w+$/, '').normalize('NFC').replace(/[^\p{L}\p{M}\p{N}_ -]+/gu, '').trim()].slice(0, 60).join('');
+  while (Buffer.byteLength(safe) > 180) safe = [...safe].slice(0, -1).join('');
+  safe = safe.trim() || 'image';
+  const body = `# ${safe}\n\nTranscribed from ${name} on ${now.toISOString().slice(0, 10)}.\n\n${text}\n`;
+  let note;
+  for (let n = 1; !note; n++) { // same name in the same second: number it, never overwrite
+    try { note = writeNewNote(vaultDir, `Inbox/${stamp} ${safe}${n > 1 ? ` ${n}` : ''}.md`, body); }
+    catch (e) { if (e.code !== 'EEXIST' || n >= 100) throw e; }
+  }
   return { kind: 'image_text', detected: 'an image with text (no flashcards found)', file: name, text, report: { note } };
 }

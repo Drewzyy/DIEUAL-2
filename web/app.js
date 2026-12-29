@@ -46,6 +46,7 @@ const fmtDate = s => s ? new Date(s.length === 10 ? s + 'T12:00:00' : s).toLocal
 const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2600); };
 const fail = e => toast(e.message || String(e));
 const SECTION_NAMES = { CP: 'Chem/Phys', CARS: 'CARS', BB: 'Bio/Biochem', PS: 'Psych/Soc', ALL: 'Reasoning skills' };
+const repSection = s => s === '?' ? 'No concept tagged' : SECTION_NAMES[s] || s;
 let META = { error_categories: [], sources: [] }, PROFILE = {}, CONCEPTS = [];
 
 // ---------- contextual help ----------
@@ -168,6 +169,7 @@ function renderNav() {
 function renderCountdown() {
   const el = $('#countdown');
   if (!PROFILE.exam_date) { el.replaceChildren(h('div', { class: 'muted' }, 'No exam date'), h('a', { href: '#settings' }, 'Set it')); return; }
+  if (PROFILE.exam_date < localToday()) { el.replaceChildren(h('div', { class: 'muted' }, 'Exam date has passed'), h('a', { href: '#settings' }, 'Update it')); return; }
   const d = Math.ceil((new Date(PROFILE.exam_date + 'T08:00:00') - new Date()) / 86400000);
   el.replaceChildren(h('div', { class: 'big' }, d >= 0 ? d : 0, h('small', { class: 'muted', style: { fontSize: '13px', fontWeight: 500 } }, ' days')),
     h('div', { class: 'muted' }, `to ${fmtDate(PROFILE.exam_date)}${PROFILE.target_score ? ` · target ${PROFILE.target_score}` : ''}`));
@@ -1522,15 +1524,15 @@ VIEWS.reports = async () => {
     h('div', { class: 'grid', style: { marginTop: '16px' } },
       h('div', { class: 'card c7' }, h('h2', {}, 'Questions by section'), note(q.note),
         q.by_section.length ? h('table', {}, h('tr', {}, ['Section', 'Done', 'Accuracy', 'vs before', 'Avg time'].map(x => h('th', {}, x))),
-          q.by_section.map(s => h('tr', {}, h('td', {}, SECTION_NAMES[s.section] || s.section), h('td', {}, `${s.k}/${s.n}`), h('td', {}, pct(s.accuracy)), h('td', {}, dTag(s.delta)), h('td', {}, s.avg_seconds ? `${Math.round(s.avg_seconds)} s` : '—')))) : h('div', { class: 'empty' }, 'No questions logged in this period.'),
+          q.by_section.map(s => h('tr', {}, h('td', {}, repSection(s.section)), h('td', {}, `${s.k}/${s.n}`), h('td', {}, pct(s.accuracy)), h('td', {}, dTag(s.delta)), h('td', {}, s.avg_seconds ? `${Math.round(s.avg_seconds)} s` : '—')))) : h('div', { class: 'empty' }, 'No questions logged in this period.'),
         h('p', { class: 'muted', style: { fontSize: '12px' } }, `A change is only shown when both periods have at least ${r.min_samples.section} questions in that section.`)),
       h('div', { class: 'card c5' }, h('h2', {}, 'By week (last 8)'),
         weeks.length >= 2 ? lineChart(weeks.map(w => ({ x: fmtDate(w.start), y: w.accuracy * 100 })), { min: 0, max: 100, label: v => v }) : null,
         weeks.length ? h('table', {}, h('tr', {}, h('th', {}, 'Week of'), h('th', {}, 'Done'), h('th', {}, 'Accuracy'), h('th', {}, 'By section')),
-          weeks.slice().reverse().map(w => h('tr', {}, h('td', {}, fmtDate(w.start)), h('td', {}, w.n), h('td', {}, pct(w.accuracy)), h('td', { class: 'muted', style: { fontSize: '11.5px' } }, Object.entries(w.by_section).map(([s, x]) => `${s} ${x.k}/${x.n}`).join(' · '))))) : h('div', { class: 'empty' }, 'No weekly data yet.')),
+          weeks.slice().reverse().map(w => h('tr', {}, h('td', {}, fmtDate(w.start)), h('td', {}, w.n), h('td', {}, pct(w.accuracy)), h('td', { class: 'muted', style: { fontSize: '11.5px' } }, Object.entries(w.by_section).map(([s, x]) => `${s === '?' ? repSection(s) : s} ${x.k}/${x.n}`).join(' · '))))) : h('div', { class: 'empty' }, 'No weekly data yet.')),
       h('div', { class: 'card c7', id: 'rep-topics' }, h('h2', {}, 'Questions by topic'),
         q.by_topic.length ? h('table', {}, h('tr', {}, ['Topic', 'Section', 'Done', 'Accuracy', 'vs before'].map(x => h('th', {}, x))),
-          q.by_topic.slice(0, 15).map(t => h('tr', {}, h('td', {}, t.topic), h('td', {}, t.section), h('td', {}, `${t.k}/${t.n}`), h('td', { class: t.enough ? '' : 'muted' }, pct(t.accuracy)), h('td', {}, dTag(t.delta))))) : h('div', { class: 'empty' }, 'No topic-tagged questions in this period.'),
+          q.by_topic.slice(0, 15).map(t => h('tr', {}, h('td', {}, t.topic), h('td', {}, t.section === '?' ? repSection('?') : t.section), h('td', {}, `${t.k}/${t.n}`), h('td', { class: t.enough ? '' : 'muted' }, pct(t.accuracy)), h('td', {}, dTag(t.delta))))) : h('div', { class: 'empty' }, 'No topic-tagged questions in this period.'),
         h('p', { class: 'muted', style: { fontSize: '12px' } }, `Accuracy is greyed out under ${r.min_samples.section} questions in a topic.${q.untagged ? ` ${q.untagged} question${q.untagged === 1 ? '' : 's'} had no topic.` : ''}`)),
       h('div', { class: 'card c5', id: 'rep-fl-trend' }, h('h2', {}, 'Full-length scores over time'),
         r.full_lengths.series.length >= 2 ? lineChart(r.full_lengths.series.map(e => ({ x: fmtDate(e.taken_on), y: e.total })), { min: 472, max: 528, label: v => v }) : null,
@@ -2286,8 +2288,9 @@ $('#mini-stop').onclick = () => { clearTimer(); SESS.paint?.(); };
 // ---- list row gestures (pointer events) ----
 function undoToast(msg, undo) {
   document.querySelector('.undo-toast')?.remove();
+  let used = false; // a double click must not undo twice
   const el = h('div', { class: 'undo-toast', role: 'status', 'data-testid': 'undo-toast' }, h('span', {}, msg),
-    h('button', { onclick: async () => { el.remove(); try { await undo(); } catch (er) { fail(er); } } }, 'Undo'));
+    h('button', { onclick: async () => { if (used) return; used = true; el.remove(); try { await undo(); } catch (er) { fail(er); } } }, 'Undo'));
   document.body.append(el); setTimeout(() => el.remove(), 7000);
 }
 const closeRowMenu = () => document.querySelector('.row-menu')?.remove();

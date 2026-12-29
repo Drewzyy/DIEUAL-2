@@ -26,13 +26,17 @@ export function examBefore(db, date) {
 const localDay = ts => String(ts).length === 10 ? String(ts) : today(parseUTC(String(ts)));
 
 // ---------- profile ----------
+const isTimeZone = z => { try { new Intl.DateTimeFormat('en-US', { timeZone: String(z) }); return true; } catch { return false; } };
 export function getProfile(db) {
   const p = db.prepare('SELECT * FROM user_profile WHERE id=1').get();
   return { ...p, rest_days: JSON.parse(p.rest_days || '[]'), onboarding: JSON.parse(p.onboarding || '{}') };
 }
-export function updateProfile(db, b) {
+export function updateProfile(db, b, { rejectPast = false } = {}) {
   const allowed = ['name', 'exam_date', 'target_score', 'daily_hours', 'rest_days', 'timezone', 'theme', 'accent', 'coach_name', 'coach_image', 'onboarding'];
   if (b.exam_date != null && b.exam_date !== '') need(isDate(b.exam_date), 'exam_date must be YYYY-MM-DD');
+  // an already stored past date may be sent back unchanged, so saving other settings still works
+  if (rejectPast && b.exam_date) need(b.exam_date >= today() || b.exam_date === getProfile(db).exam_date, 'exam_date is in the past');
+  if (b.timezone != null && b.timezone !== '') need(isTimeZone(b.timezone), 'timezone is not a known time zone');
   if (b.target_score != null && b.target_score !== '') need(+b.target_score >= 472 && +b.target_score <= 528, 'target_score must be 472-528');
   if (b.daily_hours != null) need(+b.daily_hours >= 0 && +b.daily_hours <= 16, 'daily_hours must be 0-16');
   if (b.theme != null) need(['system', 'light', 'dark'].includes(b.theme), 'theme invalid');
@@ -477,19 +481,25 @@ export function calibration(db) {
 }
 
 // ---------- exams ----------
+// Every missing section still has to be 118-132.
+const totalFits = (total, secs) => {
+  const given = secs.filter(s => s != null), sum = given.reduce((a, c) => a + c, 0), missing = secs.length - given.length;
+  return total >= sum + 118 * missing && total <= sum + 132 * missing;
+};
 function examFields(db, b, id = null, now = new Date()) {
   need(isDate(b.taken_on), 'taken_on must be a real date (YYYY-MM-DD)');
   need(b.taken_on <= today(now), 'exam date cannot be in the future');
   need(b.provider && String(b.provider).trim(), 'provider required');
   const secs = ['cp', 'cars', 'bb', 'ps'].map(k => b[k] === '' || b[k] == null ? null : +b[k]);
-  for (const s of secs) if (s != null) need(s >= 118 && s <= 132, 'section scores must be 118-132');
+  for (const s of secs) if (s != null) need(Number.isInteger(s) && s >= 118 && s <= 132, 'section scores must be whole numbers 118-132');
   let total = b.total ? +b.total : null;
   if (secs.every(s => s != null)) {
     const sum = secs.reduce((a, c) => a + c, 0);
     need(total == null || total === sum, `total ${total} does not equal section sum ${sum}`);
     total = sum;
   }
-  need(total == null || (total >= 472 && total <= 528), 'total must be 472-528');
+  need(total == null || (Number.isInteger(total) && total >= 472 && total <= 528), 'total must be a whole number 472-528');
+  if (total != null) need(totalFits(total, secs), `total ${total} is impossible with the section scores given`);
   const same = db.prepare(`SELECT 1 FROM exam WHERE taken_on=? AND lower(trim(provider))=lower(trim(?)) AND id IS NOT ? AND total IS ?
     AND (total IS NOT NULL OR (cp IS ? AND cars IS ? AND bb IS ? AND ps IS ?))`).get(b.taken_on, b.provider, id, total, ...(total != null ? [null, null, null, null] : secs));
   need(!same, 'this exam is already logged (same date, provider and score)');
@@ -511,8 +521,11 @@ export function updateExam(db, id, b) {
   const old = db.prepare('SELECT * FROM exam WHERE id=?').get(id);
   if (!old) return null;
   const next = { ...old, ...b };
-  // new section scores replace the old total
-  if (!('total' in b) && ['cp', 'cars', 'bb', 'ps'].some(k => k in b)) next.total = null;
+  // new section scores without a total: all four present recompute it, otherwise the old total stays if it can still be true
+  if (!('total' in b) && ['cp', 'cars', 'bb', 'ps'].some(k => k in b)) {
+    const secs = ['cp', 'cars', 'bb', 'ps'].map(k => next[k] === '' || next[k] == null ? null : +next[k]);
+    if (secs.every(s => s != null) || (next.total != null && !totalFits(next.total, secs))) next.total = null;
+  }
   return tx(db, () => {
     const vals = examFields(db, next, id);
     db.prepare(`UPDATE exam SET ${EXAM_COLS.map(k => k + '=?').join(',')} WHERE id=?`).run(...vals, id);
@@ -563,10 +576,13 @@ export function saveSession(db, b) {
   const dup = db.prepare('SELECT id, ended_at, completed FROM study_session WHERE started_at=? AND kind=? AND task IS ?').get(b.started_at, b.kind || 'focus', b.task || null);
   let id = dup?.id, ended = b.ended_at || null, completed = b.completed ? 1 : 0;
   if (dup) {
-    // the later of the two wins; an older copy arriving late changes nothing, and a completed block stays completed
-    const later = ended && (!dup.ended_at || new Date(ended) > new Date(dup.ended_at));
+    // the later of the two wins; an older copy arriving late changes nothing. "Completed" describes the copy it came from:
+    // it carries over only if the merged block is no longer than that copy, so the longer copy's own flag decides.
+    const at = t => (t ? new Date(t).getTime() : -Infinity);
+    const later = !!ended && at(ended) > at(dup.ended_at);
+    if (at(ended) === at(dup.ended_at)) completed = Math.max(completed, dup.completed || 0);
+    else if (!later) completed = dup.completed || 0;
     if (!later) ended = dup.ended_at;
-    completed = Math.max(completed, dup.completed || 0);
     if (later || completed !== dup.completed) db.prepare('UPDATE study_session SET ended_at=?, completed=?, planned_minutes=coalesce(?, planned_minutes), interruptions=max(?, coalesce(interruptions,0)) WHERE id=?')
       .run(ended, completed, (later && b.planned_minutes) || null, b.interruptions || 0, id);
   } else id = Number(db.prepare('INSERT INTO study_session(started_at,ended_at,kind,task,planned_minutes,interruptions,completed) VALUES (?,?,?,?,?,?,?)')
@@ -577,15 +593,19 @@ export function saveSession(db, b) {
 }
 
 const XP_DAILY_CAP = { correct_confident: 120, focus_session: 30, mission_task: 40, full_length: 60 };
-export function awardXp(db, kind, points, ref) {
+/** XP of this kind still allowed on the local day of `at` (default now). Infinity for uncapped kinds. */
+export function xpRoom(db, kind, at = null) {
   const cap = XP_DAILY_CAP[kind];
-  if (cap) {
-    // "today" is the same local day everywhere (today()); stored times are UTC
-    const got = db.prepare(`SELECT occurred_at t, points FROM (${XP_ONCE}) WHERE kind=? AND occurred_at >= datetime('now','-2 days')`).all(kind)
-      .filter(r => localDay(r.t) === today()).reduce((a, r) => a + r.points, 0);
-    points = Math.min(points, Math.max(0, cap - got));
-    if (!points) return 0;
-  }
+  if (!cap) return Infinity;
+  // the day is the same local day everywhere (today()); stored times are UTC
+  const day = at ? localDay(at) : today();
+  const got = db.prepare(`SELECT occurred_at t, points FROM (${XP_ONCE}) WHERE kind=? AND occurred_at >= datetime(?,'-2 days')`).all(kind, at || 'now')
+    .filter(r => localDay(r.t) === day).reduce((a, r) => a + r.points, 0);
+  return Math.max(0, cap - got);
+}
+export function awardXp(db, kind, points, ref) {
+  points = Math.min(points, xpRoom(db, kind));
+  if (!points) return 0;
   const r = db.prepare('INSERT OR IGNORE INTO xp_event(kind,points,ref) VALUES (?,?,?)').run(kind, points, ref);
   return r.changes ? points : 0;
 }

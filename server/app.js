@@ -108,7 +108,7 @@ export function createApp({ dataDir = path.join(DEFAULT_HOME, 'data'), vaultDir:
   const today = () => S.today();
 
   on('GET', '/api/profile', () => S.getProfile(db));
-  on('PUT', '/api/profile', ({ body }) => S.updateProfile(db, body));
+  on('PUT', '/api/profile', ({ body }) => S.updateProfile(db, body, { rejectPast: true }));
   on('GET', '/api/dashboard', () => {
     const p = S.getProfile(db);
     const mastery = S.conceptMastery(db);
