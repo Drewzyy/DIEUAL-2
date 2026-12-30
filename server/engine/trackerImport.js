@@ -34,7 +34,7 @@ export function trackerCsv(text) {
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-/** A date cell (Excel serial, YYYY-MM-DD, M/D/YYYY or "Mon D, YYYY") -> { date, ambiguous, dayFirst }. date is null when unreadable. */
+/** A date cell (Excel serial, YYYY-MM-DD, M/D/YYYY or "Mon D, YYYY") -> { date, ambiguous, dayFirst, monthFirst }. date is null when unreadable. */
 export function trackerDate(v, date1904 = false) {
   if (typeof v === 'number') { const d = v > 0 && v < 100000 ? serialToDate(v, date1904) : null; return { date: isDate(d) ? d : null }; }
   const s = String(v).trim();
@@ -42,7 +42,7 @@ export function trackerDate(v, date1904 = false) {
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T].*)?$/.exec(s);
   if (m) return { date: make(m[1], m[2], m[3]) };
   m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: .*)?$/.exec(s);
-  if (m) return { date: make(m[3], m[1], m[2]), ambiguous: +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2], dayFirst: +m[1] > 12 && +m[2] <= 12 };
+  if (m) return { date: make(m[3], m[1], m[2]), ambiguous: +m[1] <= 12 && +m[2] <= 12 && +m[1] !== +m[2], dayFirst: +m[1] > 12 && +m[2] <= 12, monthFirst: +m[1] <= 12 && +m[2] > 12 };
   m = /^([a-z]{3,9})\.? (\d{1,2}),? (\d{4})$/i.exec(s);
   const month = m ? MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1 : 0;
   return { date: month ? make(m[3], month, m[2]) : null };
@@ -53,8 +53,10 @@ const apart = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
 /** Text dates that could be month/day or day/month, judged by the dated cells around them.
  *  cells: [{ rowNo, raw, date, swapped }] in sheet order. Returns rowNo -> { date, fixed } for the ones worth telling the user about.
  *  Corrected only when two neighbours (one each side, or the two nearest at an end of the sheet) sit within 14 days of the day-first
- *  reading and more than 31 days from the month/day one. A single such neighbour only flags it. */
+ *  reading and more than 31 days from the month/day one, and no cell in the sheet can only be month/day (e.g. 1/15).
+ *  Otherwise, including a single such neighbour, it is only flagged. */
 function checkDayFirst(cells) {
+  const monthFirst = cells.some(c => c.monthFirst);
   const out = new Map();
   cells.forEach((c, i) => {
     if (!c.swapped) return;
@@ -62,7 +64,7 @@ function checkDayFirst(cells) {
     const before = side(-1), after = side(1);
     const near = before.length && after.length ? [before[0], after[0]] : [...before, ...after];
     const dayFirst = n => apart(n.date, c.swapped) <= 14 && apart(n.date, c.date) > 31;
-    if (near.length === 2 && near.every(dayFirst)) out.set(c.rowNo, { date: c.swapped, fixed: true });
+    if (!monthFirst && near.length === 2 && near.every(dayFirst)) out.set(c.rowNo, { date: c.swapped, fixed: true });
     else if (near.some(dayFirst)) out.set(c.rowNo, { date: c.date, fixed: false });
   });
   return out;
@@ -94,7 +96,7 @@ export function parseTracker(buf) {
     const v = r?.[C.date];
     if (v == null || String(v).trim() === '') return;
     const d = trackerDate(v, wb.date1904), m = d.ambiguous && /^(\d+)\/(\d+)\/(\d+)/.exec(String(v).trim());
-    if (d.date) cells.push({ rowNo: i + 2, raw: String(v).trim(), date: d.date, swapped: m ? trackerDate(`${m[2]}/${m[1]}/${m[3]}`).date : null });
+    if (d.date) cells.push({ rowNo: i + 2, raw: String(v).trim(), date: d.date, monthFirst: d.monthFirst, swapped: m ? trackerDate(`${m[2]}/${m[1]}/${m[3]}`).date : null });
   });
   const checked = checkDayFirst(cells);
   const ambiguous = [], corrected = [], doubtful = [];
@@ -143,7 +145,7 @@ export function parseTracker(buf) {
   if (st) strategies = st.map(r => (r || []).map(c => c == null ? '' : String(c)).filter(Boolean).join(' ')).filter(Boolean);
   const dateWarnings = [];
   if (corrected.length) dateWarnings.push(`Corrected ${corrected.length} date(s) to match the rows around them: ${corrected.slice(0, 8).join('; ')}.`);
-  if (doubtful.length) dateWarnings.push(`Check ${doubtful.length} date(s) that may be day-first (not enough around them to be sure): ${doubtful.slice(0, 8).join('; ')}.`);
+  if (doubtful.length) dateWarnings.push(`Check ${doubtful.length} date(s) that may be day-first (not certain enough to change): ${doubtful.slice(0, 8).join('; ')}.`);
   if (ambiguous.length) dateWarnings.push(`${ambiguous.length} date(s) such as "${ambiguous[0]}" could also be read day-first; they were read as month/day.` +
     (dayFirst ? ` "${dayFirst}" suggests this sheet is day-first: check the dates, or write them as YYYY-MM-DD.` : ''));
   return { rows: out, skipped, timeWarnings, dateWarnings, strategies };
@@ -163,10 +165,11 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       const qUid = sha(r.key + '|q'), aUid = sha(r.key + '|a'), mUid = sha(r.key + '|m');
       if (db.prepare('SELECT 1 FROM sync_tombstone WHERE uid=?').get(aUid)) { rep.skipped.push(`row ${r.rowNo}: you deleted this attempt`); continue; }
       const ext = `${r.date} B${r.block} Q${r.q ?? 'r' + r.rowNo}${r.written ? ` (written ${r.written})` : ''}`;
+      const label = `${r.source} ${ext}`;
       let q = db.prepare('SELECT id FROM question_record WHERE uid=?').get(qUid);
       if (!q) {
         q = { id: Number(db.prepare(`INSERT INTO question_record(source,external_id,concept_id,topic_id,section,topic_label,stem_note,uid,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(r.code, `${r.source} ${ext}`, m.concept_id, m.topic_id, section, r.topic, null, qUid).lastInsertRowid) };
+          VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(r.code, label, m.concept_id, m.topic_id, section, r.topic, null, qUid).lastInsertRowid) };
       }
       const at = `${r.date}T12:00:00.000Z`;
       const existing = db.prepare('SELECT id, attempted_at FROM question_attempt WHERE uid=?').get(aUid);
@@ -174,7 +177,11 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       if (existing) {
         aid = existing.id; rep.already_present++;
         // an earlier import stored the month/day reading: move it, unless the time was changed since
-        if (r.written && existing.attempted_at === `${r.readAs}T12:00:00.000Z`) db.prepare("UPDATE question_attempt SET attempted_at=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(at, aid);
+        if (r.written && existing.attempted_at === `${r.readAs}T12:00:00.000Z`) {
+          db.prepare("UPDATE question_attempt SET attempted_at=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(at, aid);
+          db.prepare("UPDATE question_record SET external_id=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND external_id=?")
+            .run(label, q.id, `${r.source} ${r.readAs} B${r.block} Q${r.q ?? 'r' + r.rowNo}`);
+        }
       }
       else {
         aid = Number(db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,reasoning,uid,updated_at) VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`)

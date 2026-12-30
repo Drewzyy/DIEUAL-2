@@ -356,3 +356,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.80: Deleted items refuse amounts, re-import clears undo marks, graph-reading notes type as passage comprehension, exam day and empty days get their own message, days to exam never negative, and a late-logged attempt no longer pulls a review date back. Tests, e2e and extension e2e pass.
 - 0.15.81: audit fixes: sidebar countdown counts calendar days, dashboard says the exam date has passed, attempt times stored as UTC (migration 26 rewrites old rows). npm test 496/496, e2e 64/64, e2e:ext 18/18.
 - 0.15.82: from January 2027 question tasks say timed random mixed blocks (CARS: timed); tracker import corrects or flags day-first dates; browser test for the exam-passed dashboard. npm test 503, e2e 65, e2e:ext 18 passed
+- 0.15.83: tracker import only auto-corrects day-first dates when no date in the sheet is clearly month/day; moved attempts get the new question label
