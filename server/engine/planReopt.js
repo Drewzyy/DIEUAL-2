@@ -14,6 +14,9 @@ export const DEFAULT_PHASES = [
   { id: 'jan', label: 'January: UWorld + Anki', from: '2027-01-01', to: '2027-01-31', allow: ['uworld', 'anki'] },
   { id: 'feb', label: 'February: review + full-lengths', from: '2027-02-01', to: '2027-02-11', allow: null }, // null = existing plan logic, anything goes
 ];
+/** From January 2027, question tasks also say how to do them: timed, random, mixed-subject blocks (CARS: timed only). '' before that. */
+export const MIXED_FROM = '2027-01-01';
+export const blockHow = (date, bank = '') => date < MIXED_FROM ? '' : /\bcars\b/i.test(bank) ? ', timed' : ', timed random mixed blocks';
 const QPACK_RE = /q-?packs?\b|question\s*packs?|section\s*bank/i;
 const BASE_PRIORITY = { fl: 60, qpack: 55, uworld: 50, anki: 45, review: 40, cars: 35, read: 25 };
 const iso = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');

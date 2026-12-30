@@ -4,10 +4,12 @@ import crypto from 'node:crypto';
 // A row the student has not touched keeps the epoch: it is rebuilt freely and never syncs.
 export const UNTOUCHED = '1970-01-01T00:00:00.000Z';
 const ONE_A_DAY = new Set(['anki', 'missed_review', 'fl_review', 'diagnostic', 'full_length']);
+// the "how to do them" ending added from January (planReopt.blockHow) is not part of a task's identity
+const HOW = /, timed( random mixed blocks)?$/;
 /** Same generated task, same id: on a rebuild and on another device, even when its count differs. */
 export function taskUids(date, tasks, taken = new Set()) {
   return tasks.map(t => {
-    const what = ONE_A_DAY.has(t.kind) ? '' : t.concept_id || String(t.title).replace(/\d+/g, '');
+    const what = ONE_A_DAY.has(t.kind) ? '' : t.concept_id || String(t.title).replace(HOW, '').replace(/\d+/g, '');
     let uid, n = 0;
     do uid = crypto.createHash('sha1').update(`${date}|${t.kind}|${what}|${n++}`).digest('hex').slice(0, 32); while (taken.has(uid));
     taken.add(uid);

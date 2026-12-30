@@ -48,6 +48,26 @@ export function trackerDate(v, date1904 = false) {
   return { date: month ? make(m[3], month, m[2]) : null };
 }
 
+const DAY = 86400000;
+const apart = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY;
+/** Text dates that could be month/day or day/month, judged by the dated cells around them.
+ *  cells: [{ rowNo, raw, date, swapped }] in sheet order. Returns rowNo -> { date, fixed } for the ones worth telling the user about.
+ *  Corrected only when two neighbours (one each side, or the two nearest at an end of the sheet) sit within 14 days of the day-first
+ *  reading and more than 31 days from the month/day one. A single such neighbour only flags it. */
+function checkDayFirst(cells) {
+  const out = new Map();
+  cells.forEach((c, i) => {
+    if (!c.swapped) return;
+    const side = step => { const found = []; for (let j = i + step; cells[j] && found.length < 2; j += step) if (cells[j].raw !== c.raw) found.push(cells[j]); return found; };
+    const before = side(-1), after = side(1);
+    const near = before.length && after.length ? [before[0], after[0]] : [...before, ...after];
+    const dayFirst = n => apart(n.date, c.swapped) <= 14 && apart(n.date, c.date) > 31;
+    if (near.length === 2 && near.every(dayFirst)) out.set(c.rowNo, { date: c.swapped, fixed: true });
+    else if (near.some(dayFirst)) out.set(c.rowNo, { date: c.date, fixed: false });
+  });
+  return out;
+}
+
 // Excel time cells arrive as a day fraction; CSV cells as "m:ss" or "h:mm:ss" text. Either way "1:42" typed means 1 min 42 s.
 function clockParts(v) {
   if (typeof v === 'number') { const t = Math.round(v * 86400); return [Math.floor(t / 3600), Math.floor(t % 3600 / 60), t % 60]; }
@@ -68,7 +88,17 @@ export function parseTracker(buf) {
   for (const k of ['date', 'source', 'correct', ...(csv ? [] : ['topic'])]) if (C[k] < 0) throw Object.assign(new Error(`column "${k}" not found in Question Review`), { status: 400 });
   const out = [], skipped = [], timeWarnings = [];
   let date = null, badDate = null, source = null, section = null;
-  const ambiguous = []; let dayFirst = null;
+  let dayFirst = null;
+  const cells = [];
+  rows.slice(1).forEach((r, i) => {
+    const v = r?.[C.date];
+    if (v == null || String(v).trim() === '') return;
+    const d = trackerDate(v, wb.date1904), m = d.ambiguous && /^(\d+)\/(\d+)\/(\d+)/.exec(String(v).trim());
+    if (d.date) cells.push({ rowNo: i + 2, raw: String(v).trim(), date: d.date, swapped: m ? trackerDate(`${m[2]}/${m[1]}/${m[3]}`).date : null });
+  });
+  const checked = checkDayFirst(cells);
+  const ambiguous = [], corrected = [], doubtful = [];
+  let readAs = null, written = null; // the month/day reading, and the cell's text when it was corrected
   const lastQ = {}, block = {};
   rows.slice(1).forEach((r, i) => {
     const rowNo = i + 2;
@@ -76,8 +106,12 @@ export function parseTracker(buf) {
     // blank date cells repeat the one above; an unreadable one is never replaced by an older date
     if (r[C.date] != null && String(r[C.date]).trim() !== '') {
       const d = trackerDate(r[C.date], wb.date1904);
-      date = d.date; badDate = d.date ? null : String(r[C.date]).trim().slice(0, 40);
-      if (d.ambiguous) ambiguous.push(String(r[C.date]).trim());
+      const raw = String(r[C.date]).trim(), check = checked.get(rowNo);
+      date = check?.date ?? d.date; badDate = d.date ? null : raw.slice(0, 40);
+      readAs = d.date; written = check?.fixed ? raw : null;
+      if (check?.fixed) corrected.push(`row ${rowNo}: "${raw}" read day-first as ${date}`);
+      else if (d.ambiguous) ambiguous.push(raw);
+      if (check && !check.fixed) doubtful.push(`row ${rowNo}: "${raw}" kept as ${date}`);
       if (d.dayFirst) dayFirst ??= String(r[C.date]).trim();
     }
     source = clean(C.effSource >= 0 ? r[C.effSource] : null) || clean(r[C.source]) || source;
@@ -88,7 +122,8 @@ export function parseTracker(buf) {
     if (!date || !source) { skipped.push(`row ${rowNo}: no date or source`); return; }
     const qCell = csv ? clean(r[C.q]) : r[C.q];
     const q = typeof qCell === 'number' ? qCell : csv && /^\d+$/.test(qCell ?? '') ? Number(qCell) : null;
-    const bk = `${source}|${date}`;
+    // blocks and the row's id use the month/day reading, so importing the same sheet again finds the same rows
+    const bk = `${source}|${readAs}`;
     if (q != null) { if (lastQ[bk] != null && q <= lastQ[bk]) block[bk] = (block[bk] || 1) + 1; lastQ[bk] = q; }
     const b = block[bk] || 1;
     let seconds = null;
@@ -99,7 +134,7 @@ export function parseTracker(buf) {
       else timeWarnings.push(`row ${rowNo}: time ${h}:${m}:${s} not interpreted`);
     }
     const subject = clean(r[C.subject])?.toUpperCase();
-    out.push({ rowNo, date, source, code: sourceCode(source), block: b, q, key: `xlsx|${source}|${date}|b${b}|q${q ?? 'r' + rowNo}`,
+    out.push({ rowNo, date, readAs, written, source, code: sourceCode(source), block: b, q, key: `xlsx|${source}|${readAs}|b${b}|q${q ?? 'r' + rowNo}`,
       section: section || SUBJ_SECTION[subject] || (/CARS/i.test(source) ? 'CARS' : null), subject, topic: clean(r[C.topic]),
       result, seconds, mine: clean(r[C.mine]), keyLogic: clean(r[C.key]), miss: clean(r[C.miss]), err: clean(r[C.err]), fix: clean(r[C.fix]) });
   });
@@ -107,6 +142,8 @@ export function parseTracker(buf) {
   const st = wb.sheet('Exam Strats');
   if (st) strategies = st.map(r => (r || []).map(c => c == null ? '' : String(c)).filter(Boolean).join(' ')).filter(Boolean);
   const dateWarnings = [];
+  if (corrected.length) dateWarnings.push(`Corrected ${corrected.length} date(s) to match the rows around them: ${corrected.slice(0, 8).join('; ')}.`);
+  if (doubtful.length) dateWarnings.push(`Check ${doubtful.length} date(s) that may be day-first (not enough around them to be sure): ${doubtful.slice(0, 8).join('; ')}.`);
   if (ambiguous.length) dateWarnings.push(`${ambiguous.length} date(s) such as "${ambiguous[0]}" could also be read day-first; they were read as month/day.` +
     (dayFirst ? ` "${dayFirst}" suggests this sheet is day-first: check the dates, or write them as YYYY-MM-DD.` : ''));
   return { rows: out, skipped, timeWarnings, dateWarnings, strategies };
@@ -125,16 +162,20 @@ export function importTracker(db, buf, { vaultDir } = {}) {
       const section = r.section || (m.topic_id ? db.prepare('SELECT section FROM topic WHERE id=?').get(m.topic_id)?.section : null);
       const qUid = sha(r.key + '|q'), aUid = sha(r.key + '|a'), mUid = sha(r.key + '|m');
       if (db.prepare('SELECT 1 FROM sync_tombstone WHERE uid=?').get(aUid)) { rep.skipped.push(`row ${r.rowNo}: you deleted this attempt`); continue; }
-      const ext = `${r.date} B${r.block} Q${r.q ?? 'r' + r.rowNo}`;
+      const ext = `${r.date} B${r.block} Q${r.q ?? 'r' + r.rowNo}${r.written ? ` (written ${r.written})` : ''}`;
       let q = db.prepare('SELECT id FROM question_record WHERE uid=?').get(qUid);
       if (!q) {
         q = { id: Number(db.prepare(`INSERT INTO question_record(source,external_id,concept_id,topic_id,section,topic_label,stem_note,uid,updated_at)
           VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`).run(r.code, `${r.source} ${ext}`, m.concept_id, m.topic_id, section, r.topic, null, qUid).lastInsertRowid) };
       }
       const at = `${r.date}T12:00:00.000Z`;
-      const existing = db.prepare('SELECT id FROM question_attempt WHERE uid=?').get(aUid);
+      const existing = db.prepare('SELECT id, attempted_at FROM question_attempt WHERE uid=?').get(aUid);
       let aid;
-      if (existing) { aid = existing.id; rep.already_present++; }
+      if (existing) {
+        aid = existing.id; rep.already_present++;
+        // an earlier import stored the month/day reading: move it, unless the time was changed since
+        if (r.written && existing.attempted_at === `${r.readAs}T12:00:00.000Z`) db.prepare("UPDATE question_attempt SET attempted_at=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?").run(at, aid);
+      }
       else {
         aid = Number(db.prepare(`INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,reasoning,uid,updated_at) VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`)
           .run(q.id, at, r.result === 'N' ? 0 : 1, r.result === 'G' ? 1 : null, r.seconds, r.mine, aUid).lastInsertRowid);

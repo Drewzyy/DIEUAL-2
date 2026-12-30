@@ -995,6 +995,22 @@ try {
     await ctx.close();
   });
 
+  await step('dashboard with a past exam date and no tasks says the date has passed', async () => {
+    // its own empty data folder; the API refuses a past date, so it is written straight into the database
+    const pastDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ascend-e2e-past-'));
+    const past = createApp({ dataDir: pastDir, vaultDir, claude, fetchImpl });
+    const ctx = await browser.newContext();
+    try {
+      past.db.prepare("UPDATE user_profile SET exam_date='2020-01-15', daily_hours=0 WHERE id=1").run();
+      await new Promise(r => past.server.listen(0, '127.0.0.1', r));
+      const pg = await ctx.newPage();
+      pg.on('pageerror', e => errors.push(e.message));
+      await pg.goto(`http://127.0.0.1:${past.server.address().port}/#dashboard`);
+      await pg.locator('main').getByText('Exam date has passed. Update it in Settings.').waitFor({ state: 'visible' });
+      assert.equal(past.db.prepare('SELECT count(*) n FROM mission_task').get().n, 0);
+    } finally { await ctx.close(); past.server.close(); past.db.close(); fs.rmSync(pastDir, { recursive: true, force: true }); }
+  });
+
   assert.deepEqual(errors, [], 'browser console errors');
   console.log(`\n${passed} e2e steps passed; screenshots in ${shots}`);
 } finally { await browser.close(); app.server.close(); }

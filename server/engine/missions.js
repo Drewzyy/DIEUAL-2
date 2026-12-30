@@ -1,7 +1,7 @@
 // Daily mission planner. Candidates come only from stored data; each task carries its reason.
 import { tx } from '../db.js';
 import { getProfile, listResources, dueMisses, isImported, lastReviewDay, conceptMastery, topicMastery, examTrajectory, today, daysBetween, awardXp, dropXp, sourceForProvider, amount, countTowardQbank } from './services.js';
-import { takenFullLengths, plannedFullLengths, blockedDay, uworldPace, getPlanPhases } from './planReopt.js';
+import { takenFullLengths, plannedFullLengths, blockedDay, uworldPace, getPlanPhases, blockHow } from './planReopt.js';
 import { fullLengthSlots, reviewedExamOn, reviewDates, addDays } from './calendarPlan.js';
 import { ankiSummary } from './anki.js';
 import { getArsenal, preferredResource } from './arsenal.js';
@@ -83,12 +83,12 @@ export function buildCandidates(db, now = new Date()) {
   const uw = uworldPace(db, now);
   if (uw.remaining > 0 && !uwWaiting) {
     const n = Math.min(uw.needed_per_day, 80); // never ask for more than 80 in one day; the warning still gives the real number
-    c.push({ kind: 'resource', priority: uw.warning ? 1 : 3, title: `UWorld: ${n} questions`, minutes: Math.round(n * 3.1), question_count: n, resource: 'UWorld', trim: true,
+    c.push({ kind: 'resource', priority: uw.warning ? 1 : 3, title: `UWorld: ${n} questions${blockHow(today(now))}`, minutes: Math.round(n * 3.1), question_count: n, resource: 'UWorld', trim: true,
       objective: `Finish UWorld by ${uw.finish_by}`, success_criteria: 'Log each attempt with confidence; send misses to review',
       reason: uw.warning || uw.note || `${uw.remaining} left; ${uw.needed_per_day} a day finishes by ${uw.finish_by}.` });
   }
   for (const r of listResources(db, now)) if (r.per_day_needed && !r.expired && r.kind === 'qbank' && !(uwWaiting && /^uworld/i.test(r.provider)) && !(uw.remaining != null && /^uworld/i.test(r.provider) && r.total_items > 0)) c.push({
-    kind: 'resource', priority: r.expiring_soon ? 1 : 3, title: `${r.provider}: ${r.per_day_needed} questions`,
+    kind: 'resource', priority: r.expiring_soon ? 1 : 3, title: `${r.provider}: ${r.per_day_needed} questions${blockHow(today(now), `${r.provider} ${r.name}`)}`,
     minutes: Math.round(r.per_day_needed * 1.6 + r.per_day_needed * 1.5), question_count: r.per_day_needed, resource: `${r.provider} ${r.name}`,
     objective: 'Stay on pace to finish before access expires', success_criteria: 'Log each attempt with confidence; send misses to review',
     reason: `${r.remaining} left, ${r.days_left} days until ${r.expires_on}.` });
@@ -123,7 +123,7 @@ export function buildCandidates(db, now = new Date()) {
   }
 
   const attempts = db.prepare('SELECT count(*) n FROM question_attempt').get().n;
-  if (attempts < 20 && !review) c.push({ kind: 'diagnostic', priority: 1, title: 'Build your baseline: log practice questions',
+  if (attempts < 20 && !review) c.push({ kind: 'diagnostic', priority: 1, title: `Build your baseline: log practice questions${blockHow(today(now))}`,
     minutes: 60, question_count: 20, resource: preferredResource(db, null, now) || 'Any qbank you own',
     objective: 'Give the engine enough data to find weaknesses', success_criteria: '20 attempts logged with confidence and concept',
     reason: `Only ${attempts} attempts logged. Recommendations stay generic until there is real performance data.` });
@@ -224,7 +224,7 @@ export function generateMission(db, now = new Date(), { force = false } = {}) {
       if (t.minutes <= budget || (t.kind === 'full_length' && daily > 0) || (t.kind === 'anki' && daily > 0)) { chosen.push(t); budget -= t.minutes; }
       else if (t.trim && budget >= 30) {
         const count = t.question_count && Math.max(1, Math.floor(t.question_count * budget / t.minutes));
-        chosen.push({ ...t, minutes: budget, question_count: count, title: t.kind === 'resource' ? `UWorld: ${count} questions` : t.title }); budget = 0;
+        chosen.push({ ...t, minutes: budget, question_count: count, title: t.kind === 'resource' ? t.title.replace(/\d+ questions/, `${count} questions`) : t.title }); budget = 0;
       }
     }
     db.prepare('DELETE FROM mission_task WHERE mission_date=? AND updated_at<=?').run(date, UNTOUCHED);
