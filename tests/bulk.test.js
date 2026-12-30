@@ -6,6 +6,7 @@ import path from 'node:path';
 import { openDb } from '../server/db.js';
 import { seedCurriculum } from '../server/engine/curriculum.js';
 import { bulkAttempts } from '../server/engine/bulkAttempts.js';
+import { dueMisses, reviewMissed } from '../server/engine/services.js';
 import { exportSnapshot, mergeSnapshot } from '../server/engine/sync.js';
 import { createApp } from '../server/app.js';
 
@@ -100,4 +101,23 @@ test('POST /api/attempts/bulk over HTTP needs the token and is idempotent', asyn
     const r1 = await (await post(app.token, body())).json(), r2 = await (await post(app.token, body())).json();
     assert.deepEqual([r1.added, r2.added, r2.duplicates], [3, 0, 3]);
   } finally { app.stopSync(); app.server.close(); }
+});
+
+test('a flagged right answer enters the fix queue, resolves no earlier miss, and keeps its flag through sync', () => {
+  const a = fresh(), b = fresh();
+  const r = bulkAttempts(a, { source: 'uworld', test_id: 'example.invalid/invented/flags', rows: [
+    { qid: '1', correct: true, flagged: true }, { qid: '2', correct: true }, { qid: '3', correct: false, flagged: true }] });
+  assert.deepEqual([r.sent_to_review, r.misses_sent_to_review, r.flagged_to_review], [2, 1, 1]);
+  const item = dueMisses(a).items.find(m => m.external_id.endsWith('/1'));
+  assert.equal(item.kind, 'guessed');
+  assert.equal(item.guessed, null, 'a flag is not recorded as a guess');
+  // reviewing it needs the same work as a guess: a lone note leaves it open
+  assert.equal(reviewMissed(a, item.id, { takeaway: 'invented' }).status, 'open');
+  mergeSnapshot(b, exportSnapshot(a));
+  assert.equal(dueMisses(b).items.length, 2);
+  // a snapshot from a version without the column does not wipe the flag
+  const old = exportSnapshot(b);
+  for (const m of old.missed) { delete m.flagged; m.updated_at = '2099-01-01T00:00:00.000Z'; }
+  mergeSnapshot(a, old);
+  assert.equal(a.prepare('SELECT count(*) n FROM missed_review WHERE flagged=1').get().n, 2);
 });

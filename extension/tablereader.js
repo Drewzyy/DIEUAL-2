@@ -6,6 +6,7 @@ export function readResultsPage() {
   const clean = s => String(s || '').replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
   const shown = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const HEAD = [
+    ['flag', /^(flag(ged)?|marked|mark(ed)? for review)\??$|^[⚑🚩]$/i],
     ['pct_others', /(%|percent|pct).*(others|peers|students|users|nation|all)|(others|peers|students|users|national|average).*(%|correct)|%\s*(correct|right)\b|\bpeer/i],
     ['correct_answer', /(correct|right)\s*(answer|choice|option)|answer\s*key/i],
     ['my_answer', /(your|my|student|selected|chosen)\s*(answer|choice|response)/i],
@@ -33,6 +34,22 @@ export function readResultsPage() {
     if (m && (m[1] || m[2] || m[3])) return +(m[1] || 0) * 3600 + +(m[2] || 0) * 60 + +(m[3] || 0);
     m = /^(\d+(?:\.\d+)?)$/.exec(t); return m ? Math.round(+m[1]) : null; // a bare number is taken as seconds
   };
+  // The qbank's flag mark, only when the page says it is set: a flag button that is off, or an empty flag cell, is not a flag.
+  // Reads attributes and the flag cell, never other cell text.
+  const FLAG_CLASS = /^((is|q|row|question)-)?(flagged|marked)$|^flag(-icon)?[-_]+(on|active|filled|set)$/i;
+  const FLAG_LABEL = /^(question )?(is )?(flagged|marked)( for review)?$/i;
+  const flagSet = (row, cell) => {
+    for (const n of [row, ...row.querySelectorAll('*')]) {
+      const cls = n.getAttribute('class') || '', label = clean(n.getAttribute('aria-label') || n.getAttribute('title') || '');
+      const state = n.getAttribute('aria-pressed') || n.getAttribute('aria-checked') || (n.matches('input[type=checkbox]') ? String(n.checked) : '');
+      if (state === 'false') continue;
+      if (state === 'true' && ((cell && cell.contains(n)) || /(^|[^a-z])(flag|mark)/i.test(`${label} ${cls}`))) return true;
+      if ((FLAG_LABEL.test(label) || cls.split(/\s+/).some(c => FLAG_CLASS.test(c))) && shown(n)) return true;
+    }
+    return !!cell && /^(yes|y|true|1|flagged|marked|✓|✔|⚑|🚩)$/i.test(clean(cell.textContent));
+  };
+  // a plain flag icon counts only when other rows of the flag column have none (an icon on every row is just the button)
+  const flagIcon = cell => [...cell.querySelectorAll('[class]')].some(n => { const c = n.getAttribute('class'); return /(^|[\s_-])flag([\s_-]|$)/i.test(c) && !/(^|[\s_-])(o|outline|regular|off|inactive|empty)([\s_-]|$)/i.test(c) && shown(n); });
   const resultOf = cell => {
     const bits = [cell.textContent, cell.getAttribute('aria-label'), cell.getAttribute('title'), cell.className && String(cell.className)];
     for (const n of cell.querySelectorAll('[aria-label],[title],[class],svg title')) bits.push(n.getAttribute?.('aria-label'), n.getAttribute?.('title'), typeof n.className === 'string' ? n.className : '', n.tagName === 'title' ? n.textContent : '');
@@ -56,7 +73,7 @@ export function readResultsPage() {
     if (!(set.has('result') || set.has('qid')) || set.size < 2) continue;
     // one column per role (first wins)
     const colOf = {}; roles.forEach((r, i) => { if (r && !(r in colOf)) colOf[r] = i; });
-    const out = []; let seenRows = 0;
+    const out = [], icons = []; let seenRows = 0, bare = false;
     for (const cells of rows.slice(hi + 1)) {
       if (!cells.length || !shown(cells[0])) continue;
       if (cells.every(c => c.tagName === 'TH' && roleOf(c.textContent))) continue; // repeated header
@@ -69,9 +86,13 @@ export function readResultsPage() {
       else row.correct = null;
       if ('time' in colOf) row.seconds = parseSecs(txt('time'));
       if ('pct_others' in colOf) { const m = /(\d{1,3}(?:\.\d+)?)\s*%?/.exec(txt('pct_others')); row.pct_others = m && +m[1] <= 100 ? Math.round(+m[1]) : null; }
+      const flagCell = 'flag' in colOf ? cells[colOf.flag] : null;
+      if (flagSet(cells[0].closest('tr,[role=row]'), flagCell)) row.flagged = true;
+      else if (flagCell) { if (flagIcon(flagCell)) icons.push(row); else if (!flagCell.querySelector('*') && !clean(flagCell.textContent)) bare = true; }
       out.push(row);
       if (out.length >= MAXROWS) break;
     }
+    if (bare) for (const row of icons) row.flagged = true;
     const usable = out.filter(r => r.qid && r.correct !== null).length;
     const score = usable * 10 + out.length + set.size * 3;
     if (!out.length) continue;

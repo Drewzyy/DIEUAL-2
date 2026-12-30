@@ -844,7 +844,7 @@ VIEWS.missed = async () => {
   const listEl = h('div', {});
   let kind = '';
   const kindBar = h('div', { class: 'chips', style: { marginBottom: '8px' } });
-  for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed'], ['correct', 'Correct']]) kindBar.append(chip(k === '', { 'data-k': k, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
+  for (const [k, l] of [['', 'All kinds'], ['wrong', 'Wrong'], ['guessed', 'Guessed or flagged'], ['correct', 'Correct']]) kindBar.append(chip(k === '', { 'data-k': k, onclick: () => { kind = k; kindBar.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.k === k)); draw(curSt); } }, `${l} (${k ? items.filter(i => i.kind === k).length : items.length})`));
   let curSt = '', limit = 25;
   const inTab = (i, st) => !st || (st === 'open' ? toReview(i) : i.status === st);
   const draw = st => { if (st !== curSt) limit = 25; curSt = st; filter.querySelectorAll('.chip').forEach(c => setOn(c, c.dataset.s === st));
@@ -1105,7 +1105,7 @@ function missedCard(m, target, dueItem) {
     reviewBox(m, target), coachEl, cardForm);
   const card = h('div', { class: 'card', style: { marginBottom: '10px' } },
     h('div', { class: 'row between', style: { cursor: 'pointer' }, onclick: () => (body.hidden = !body.hidden) },
-      h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id && m.source !== 'generated' ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? 'guessed correct' : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
+      h('div', {}, h('b', {}, m.concept_name || m.topic_name || 'Unassigned concept'), h('div', { class: 'muted', style: { fontSize: '12px' } }, `${m.source}${m.external_id && m.source !== 'generated' ? ' · ' + m.external_id : ''} · ${fmtDate(m.attempted_at)} · ${m.correct ? (m.flagged && m.guessed !== 1 ? 'flagged, correct' : 'guessed correct') : `chose ${m.my_answer || '?'}, key ${m.correct_answer || '?'}`} · conf ${m.confidence ?? '—'}`)),
       h('div', { class: 'row' }, m.categories.map(c => h('span', { class: 'tag', 'data-testid': 'miss-type', title: m.category_source === 'auto' ? 'Read from your own note. Change it under Full diagnosis.' : '' }, catLabel(c))), h('span', { class: 'tag ' + st[0] }, st[1]))), dueItem && !m.concept_id ? tagRow(m, dueItem.suggestions || []) : null, m.needs_reason ? reasonPicker(m.id) : null, quick, body);
   keepDraft(card, m, cats);
   return card;

@@ -599,6 +599,10 @@ export const MIGRATIONS = [
   UPDATE question_attempt SET attempted_at = strftime('%Y-%m-%dT%H:%M:%fZ', attempted_at, 'utc')
     WHERE attempted_at GLOB '????-??-??T??:??*' AND attempted_at NOT GLOB '*Z' AND attempted_at NOT GLOB '*T*[+-]*' AND julianday(attempted_at) IS NOT NULL;
   `,
+  // 27: the qbank's flag mark on an imported question (flagged right answers still go to review)
+  `
+  ALTER TABLE missed_review ADD COLUMN flagged INTEGER;
+  `,
 ];
 
 export function openDb(file) {

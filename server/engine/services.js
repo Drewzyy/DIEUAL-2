@@ -328,7 +328,8 @@ export function dueMisses(db) {
 }
 export function reviewKind(r) {
   if (!r.correct) return 'wrong';
-  return r.guessed === 1 || (r.confidence != null && r.confidence <= 1) ? 'guessed' : 'correct';
+  // a flagged right answer is as shaky as a guess and takes the same review path
+  return r.guessed === 1 || r.flagged === 1 || (r.confidence != null && r.confidence <= 1) ? 'guessed' : 'correct';
 }
 // Archive entries older than the review window, never ones still due. Nothing is deleted; archived rows stay queryable.
 export function archiveOldMissed(db, { days = 3, now = new Date() } = {}) {
@@ -364,7 +365,7 @@ export function reviewMissed(db, id, b) {
     }
     const a = db.prepare('SELECT correct, confidence FROM question_attempt WHERE id=?').get(m.attempt_id);
     const cur = db.prepare('SELECT * FROM missed_review WHERE id=?').get(id);
-    if (reviewKind({ ...a, guessed: cur.guessed }) === 'correct') {
+    if (reviewKind({ ...a, guessed: cur.guessed, flagged: cur.flagged }) === 'correct') {
       // a correct answer has nothing to prove later: one improvement note (mindset, strategy, time, takeaway) closes it
       const done = [cur.mindset, cur.strategy_note, cur.time_note, vals[5]].some(x => x && String(x).trim());
       const st = done ? 'resolved' : 'open';

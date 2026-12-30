@@ -37,7 +37,7 @@ export function bulkAttempts(db, body) {
   if (body.rows.length > MAX_ROWS) throw new ValidationError(`too many rows (${body.rows.length}); the limit is ${MAX_ROWS} per page`);
   const takenOn = /^\d{4}-\d{2}-\d{2}$/.test(body.taken_on || '') && !isNaN(new Date(body.taken_on)) ? `${body.taken_on}T12:00:00.000Z` : null;
   const testKey = sha('bulk-test|' + testId.toLowerCase()).slice(0, 12);
-  const out = { received: body.rows.length, added: 0, duplicates: 0, skipped: [], sent_to_review: 0, misses_sent_to_review: 0, concept_mapped: 0, topic_mapped: 0, unmapped_labels: [], test_key: testKey };
+  const out = { received: body.rows.length, added: 0, duplicates: 0, skipped: [], sent_to_review: 0, misses_sent_to_review: 0, flagged_to_review: 0, concept_mapped: 0, topic_mapped: 0, unmapped_labels: [], test_key: testKey };
   const seen = new Set(), unmapped = new Set();
   let conceptTouched = false;
   const rights = []; // confident-enough correct answers, which can resolve an earlier miss
@@ -72,14 +72,15 @@ export function bulkAttempts(db, body) {
       // only what the page actually says: no confidence or guess flag is ever made up
       const conf = [1, 2, 3, 4].includes(r.confidence) ? r.confidence : null;
       const guessed = r.guessed === true || r.guessed === 1 ? 1 : r.guessed === false || r.guessed === 0 ? 0 : null;
+      const flagged = r.flagged === true || r.flagged === 1 ? 1 : null; // the qbank's own flag mark
       const aid = Number(db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct,confidence,seconds,uid) VALUES (?,?,?,?,?,?)').run(q, at, correct, conf, secs, auid).lastInsertRowid);
-      if (correct && guessed !== 1 && (map.concept_id || topicId)) rights.push({ concept: map.concept_id, topic: topicId, aid, at, conf });
+      if (correct && guessed !== 1 && !flagged && (map.concept_id || topicId)) rights.push({ concept: map.concept_id, topic: topicId, aid, at, conf });
       out.added++;
       if (map.concept_id) { out.concept_mapped++; conceptTouched = true; } else if (topicId) out.topic_mapped++;
-      // clean correct answers stay out of review; misses and guesses go in
-      if (!correct || guessed === 1 || conf === 1) {
-        db.prepare('INSERT INTO missed_review(attempt_id,guessed) VALUES (?,?)').run(aid, guessed);
-        out.sent_to_review++; if (!correct) out.misses_sent_to_review++;
+      // clean correct answers stay out of review; misses, guesses and flagged questions go in
+      if (!correct || guessed === 1 || conf === 1 || flagged) {
+        db.prepare('INSERT INTO missed_review(attempt_id,guessed,flagged) VALUES (?,?,?)').run(aid, guessed, flagged);
+        out.sent_to_review++; if (!correct) out.misses_sent_to_review++; else if (flagged) out.flagged_to_review++;
       }
     }
     if (conceptTouched) rebuildConceptStates(db);

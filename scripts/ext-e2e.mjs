@@ -48,13 +48,13 @@ const Q1 = `<div class="hdr">Question Id: 48213</div><p>Item 7 of 40</p>
 <h3>Explanation</h3><p>Correct answer: C. Raising apparent Km with unchanged Vmax indicates competitive inhibition.</p><p>Time Spent: 1 min 32 sec</p>`;
 // A UWorld-like test results table (synthetic). Has a question-text column that must never be read, an omitted row, and icon-only results.
 const RESULTS = `<!doctype html><title>Test Results - Block 3</title><body><main><h1>Results</h1>
-<table class="results"><thead><tr><th>Question ID</th><th>Subject</th><th>Topic</th><th>Question Text</th><th>Result</th><th>Time</th><th>% Others Correct</th></tr></thead><tbody>
-<tr><td>1001</td><td>Biology</td><td>Digestive System</td><td>SECRET-STEM-A a long proprietary question about enzymes that must never be sent anywhere at all</td><td><span class="ic ok" aria-label="Correct">&#10003;</span></td><td>1:05</td><td>71%</td></tr>
-<tr><td>1002</td><td>Physics</td><td>Fluid Dynamics</td><td>SECRET-STEM-B another long proprietary question text that must never be sent anywhere</td><td><span class="ic bad" aria-label="Incorrect">&#10007;</span></td><td>1:35</td><td>40%</td></tr>
-<tr><td>1003</td><td>Psychology</td><td>Memory</td><td>SECRET-STEM-C</td><td>Correct</td><td>45 sec</td><td>66%</td></tr>
-<tr><td>1004</td><td>Chemistry</td><td>Acid Base Chemistry</td><td>SECRET-STEM-D</td><td>Incorrect</td><td>2:10</td><td>35%</td></tr>
-<tr><td>1005</td><td>Biochemistry</td><td>Enzyme Kinetics</td><td>SECRET-STEM-E</td><td>Omitted</td><td></td><td>50%</td></tr>
-<tr><td>1006</td><td>Biochemistry</td><td>Enzyme Kinetics</td><td>SECRET-STEM-F</td><td>Correct</td><td>0:58</td><td>80%</td></tr>
+<table class="results"><thead><tr><th>Question ID</th><th>Subject</th><th>Topic</th><th>Question Text</th><th>Result</th><th>Time</th><th>% Others Correct</th><th>Flag</th></tr></thead><tbody>
+<tr><td>1001</td><td>Biology</td><td>Digestive System</td><td>SECRET-STEM-A a long proprietary question about enzymes that must never be sent anywhere at all</td><td><span class="ic ok" aria-label="Correct">&#10003;</span></td><td>1:05</td><td>71%</td><td><i class="fa fa-flag" style="display:inline-block;width:8px;height:8px"></i></td></tr>
+<tr><td>1002</td><td>Physics</td><td>Fluid Dynamics</td><td>SECRET-STEM-B another long proprietary question text that must never be sent anywhere</td><td><span class="ic bad" aria-label="Incorrect">&#10007;</span></td><td>1:35</td><td>40%</td><td></td></tr>
+<tr><td>1003</td><td>Psychology</td><td>Memory</td><td>SECRET-STEM-C</td><td>Correct</td><td>45 sec</td><td>66%</td><td></td></tr>
+<tr><td>1004</td><td>Chemistry</td><td>Acid Base Chemistry</td><td>SECRET-STEM-D</td><td>Incorrect</td><td>2:10</td><td>35%</td><td></td></tr>
+<tr><td>1005</td><td>Biochemistry</td><td>Enzyme Kinetics</td><td>SECRET-STEM-E</td><td>Omitted</td><td></td><td>50%</td><td></td></tr>
+<tr><td>1006</td><td>Biochemistry</td><td>Enzyme Kinetics</td><td>SECRET-STEM-F</td><td>Correct</td><td>0:58</td><td>80%</td><td></td></tr>
 </tbody></table></main></body>`;
 const site = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html' });
@@ -221,7 +221,7 @@ try {
     await panel.click('#importpage');
     await panel.waitForSelector('#imppreview:not([hidden])');
     const facts = await panel.locator('#impfacts').innerText();
-    for (const f of ['Question', 'Subject', 'Topic', 'Result', 'Time', '% others correct', '3 correct', '2 incorrect', '1 without id or result']) assert.ok(facts.includes(f), `preview missing "${f}": ${facts}`);
+    for (const f of ['Question', 'Subject', 'Topic', 'Result', 'Time', '% others correct', '3 correct', '2 incorrect', '1 flagged', '1 without id or result']) assert.ok(facts.includes(f), `preview missing "${f}": ${facts}`);
     assert.match(await panel.locator('#impstatus').innerText(), /6 rows/);
     assert.match(await panel.locator('#impgo').innerText(), /Import 5 questions/);
     const shownTable = await panel.locator('#imptable').innerText();
@@ -232,6 +232,8 @@ try {
     await panel.click('#impgo');
     await panel.waitForSelector('#impresult:not([hidden])');
     assert.match(await panel.locator('#impresult').innerText(), /5 new attempts imported, 0 already/);
+    assert.match(await panel.locator('#impresult').innerText(), /1 flagged right answer also sent to Missed Questions/);
+    assert.equal(app.db.prepare("SELECT m.flagged FROM missed_review m JOIN question_attempt a ON a.id=m.attempt_id JOIN question_record q ON q.id=a.question_id WHERE q.external_id LIKE '%/1001'").get()?.flagged, 1);
     const n = () => app.db.prepare("SELECT count(*) n FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.source='uworld'").get().n;
     assert.equal(n(), 5);
     assert.equal(app.db.prepare("SELECT seconds FROM question_attempt a JOIN question_record q ON q.id=a.question_id WHERE q.external_id LIKE '%/1001'").get().seconds, 65);

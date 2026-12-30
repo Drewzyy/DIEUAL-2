@@ -655,7 +655,7 @@ function showTab(name) {
 // ---------- import this page (qbank results table) ----------
 let imp = null;
 const SRC_OPTS = ['uworld', 'aamc', 'blueprint', 'jackwestin', 'khan', 'kaplan', 'princeton', 'other'];
-const ROLE_LABEL = { qid: 'Question', subject: 'Subject', system: 'System', topic: 'Topic', result: 'Result', time: 'Time', pct_others: '% others correct', my_answer: 'Your answer', correct_answer: 'Correct answer' };
+const ROLE_LABEL = { qid: 'Question', subject: 'Subject', system: 'System', topic: 'Topic', result: 'Result', time: 'Time', pct_others: '% others correct', my_answer: 'Your answer', correct_answer: 'Correct answer', flag: 'Flag' };
 async function readImportPage() {
   showTab('import');
   $('impresult').hidden = true; $('imppreview').hidden = true; imp = null;
@@ -676,10 +676,11 @@ async function readImportPage() {
   const facts = $('impfacts'); facts.replaceChildren(
     el('span', 'fact', `Columns: ${found.columns.filter(c => ROLE_LABEL[c]).map(c => ROLE_LABEL[c]).join(', ')}`),
     el('span', 'fact good', `${right} correct`), el('span', 'fact bad', `${ok.length - right} incorrect`),
+    el('span', 'fact', `${ok.filter(r => r.flagged).length} flagged`),
     ...(found.rows.length - ok.length ? [el('span', 'fact', `${found.rows.length - ok.length} without id or result (will be skipped)`)] : []));
-  const cols = ['qid', 'subject', 'system', 'topic', 'result', 'time', 'pct_others'].filter(c => found.columns.includes(c));
+  const cols = ['qid', 'subject', 'system', 'topic', 'result', 'time', 'pct_others', 'flag'].filter(c => found.columns.includes(c) || (c === 'flag' && found.rows.some(r => r.flagged)));
   const head = el('tr'); for (const c of cols) head.append(el('th', '', ROLE_LABEL[c]));
-  const body = found.rows.slice(0, 5).map(r => { const tr = el('tr'); for (const c of cols) tr.append(el('td', '', c === 'result' ? (r.correct === null ? '?' : r.correct ? '✓' : '✗') : c === 'time' ? (r.seconds != null ? `${r.seconds}s` : '') : c === 'pct_others' ? (r.pct_others != null ? `${r.pct_others}%` : '') : r[c] || '')); return tr; });
+  const body = found.rows.slice(0, 5).map(r => { const tr = el('tr'); for (const c of cols) tr.append(el('td', '', c === 'flag' ? (r.flagged ? '⚑' : '') : c === 'result' ? (r.correct === null ? '?' : r.correct ? '✓' : '✗') : c === 'time' ? (r.seconds != null ? `${r.seconds}s` : '') : c === 'pct_others' ? (r.pct_others != null ? `${r.pct_others}%` : '') : r[c] || '')); return tr; });
   $('imptable').replaceChildren(head, ...body);
   const sel = $('impsource'); sel.replaceChildren(...SRC_OPTS.map(s => Object.assign(document.createElement('option'), { value: s, textContent: s })));
   sel.value = site ? site[1] : 'other';
@@ -692,9 +693,10 @@ async function runImport() {
   const b = $('impgo'); b.disabled = true;
   try {
     const r = await api('/attempts/bulk', { method: 'POST', body: { source: $('impsource').value, test_id: $('imptest').value.trim(),
-      rows: imp.rows.filter(x => x.qid && x.correct !== null).map(x => ({ qid: x.qid, subject: x.subject, system: x.system, topic: x.topic, correct: x.correct, seconds: x.seconds ?? undefined, pct_others: x.pct_others ?? undefined })) } });
+      rows: imp.rows.filter(x => x.qid && x.correct !== null).map(x => ({ qid: x.qid, subject: x.subject, system: x.system, topic: x.topic, correct: x.correct, seconds: x.seconds ?? undefined, pct_others: x.pct_others ?? undefined, flagged: x.flagged })) } });
     const lines = [`${r.added} new attempt${r.added === 1 ? '' : 's'} imported, ${r.duplicates} already in the app.`,
       r.misses_sent_to_review ? `${r.misses_sent_to_review} missed question${r.misses_sent_to_review === 1 ? '' : 's'} sent to Missed Questions.` : '',
+      r.flagged_to_review ? `${r.flagged_to_review} flagged right answer${r.flagged_to_review === 1 ? '' : 's'} also sent to Missed Questions.` : '',
       r.added ? `Topic matched to the AAMC list for ${r.concept_mapped + r.topic_mapped} of ${r.added}; your own topic label is kept on all of them.` : '',
       r.skipped.length ? `Skipped ${r.skipped.length}: ${r.skipped.slice(0, 3).join('; ')}` : ''].filter(Boolean);
     const out = $('impresult'); out.className = 'answer'; out.hidden = false; out.textContent = lines.join('\n');

@@ -357,3 +357,4 @@ Their dashboard file holds the real plan (exam 2027-02-12, target 528, ~849 sche
 - 0.15.81: audit fixes: sidebar countdown counts calendar days, dashboard says the exam date has passed, attempt times stored as UTC (migration 26 rewrites old rows). npm test 496/496, e2e 64/64, e2e:ext 18/18.
 - 0.15.82: from January 2027 question tasks say timed random mixed blocks (CARS: timed); tracker import corrects or flags day-first dates; browser test for the exam-passed dashboard. npm test 503, e2e 65, e2e:ext 18 passed
 - 0.15.83: tracker import only auto-corrects day-first dates when no date in the sheet is clearly month/day; moved attempts get the new question label
+- 0.15.84: Import this page reads the qbank flag mark; flagged right answers go to Missed Questions (gap 17; eval 24/31 to 31/31; migration 27). npm test 506, e2e 65, e2e:ext 18 passed

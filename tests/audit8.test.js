@@ -53,6 +53,7 @@ test('the migration rewrites stored attempt times as UTC', () => {
   const rows = ['2027-03-01T23:00:00-05:00', '2027-03-02T09:30:00+0530', '2027-03-02 10:00:00', '2027-03-02T10:00:00', '2027-03-02', '2027-03-02T10:00:00.000Z'];
   const q = Number(db.prepare("INSERT INTO question_record(source) VALUES ('uworld')").run().lastInsertRowid);
   for (const at of rows) db.prepare('INSERT INTO question_attempt(question_id,attempted_at,correct) VALUES (?,?,0)').run(q, at);
+  db.exec('ALTER TABLE missed_review DROP COLUMN flagged'); // added after 25: undo it so the replay can add it again
   db.exec('DELETE FROM schema_version WHERE version > 25');
   assert.equal(migrate(db), MIGRATIONS.length);
   assert.deepEqual(stored(db), ['2027-03-02T04:00:00.000Z', '2027-03-02T04:00:00.000Z', '2027-03-02T10:00:00.000Z',
